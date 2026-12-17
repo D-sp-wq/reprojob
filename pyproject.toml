@@ -9,7 +9,7 @@ description = "Run named, declarative compute jobs reproducibly locally, in CI, 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.11.4"
 authors = [{ name = "The reprojob authors" }]
 keywords = ["reproducibility", "compute", "kaggle", "ci", "datasets"]
 classifiers = [

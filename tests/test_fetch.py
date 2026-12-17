@@ -26,6 +26,17 @@ class FetchDataTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_fetch_requires_tarfile_data_filter(self) -> None:
+        """Reject runtimes without a data filter before starting the archive process."""
+        dst = self.tmp / "data" / "sample"
+        with (
+            mock.patch.object(fetch_mod.tarfile, "data_filter", None, create=True),
+            mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected git archive")),
+            self.assertRaisesRegex(run_mod.JobError, "3.11.4"),
+        ):
+            fetch_mod._extract_archive_atomically(self.tmp, dst.parent, "sample", "a" * 40, dst)
+        self.assertFalse(dst.parent.exists())
+
     def _remote_with_data(self, branch: str = "sample-data") -> tuple[Path, str]:
         remote = self.tmp / f"remote-{branch}"
         remote.mkdir()
