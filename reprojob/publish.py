@@ -288,6 +288,14 @@ def _open_no_redirects(req: urllib.request.Request, *, timeout: int = 30) -> Any
     return opener.open(req, timeout=timeout)
 
 
+def _token_field(payload: bytes, field: str) -> str:
+    data = json.loads(payload.decode())
+    token = data.get(field) if isinstance(data, dict) else None
+    if not isinstance(token, str) or not token.strip():
+        raise ValueError("invalid token response")
+    return token
+
+
 def hf_token(
     resource: str,
     *,
@@ -313,7 +321,7 @@ def hf_token(
                 headers={"Authorization": f"Bearer {bearer}", **ua},
             )
             with _open_no_redirects(req, timeout=30) as resp:
-                id_token = json.loads(resp.read().decode())["value"]
+                id_token = _token_field(resp.read(), "value")
             body = json.dumps(
                 {
                     "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
@@ -328,7 +336,7 @@ def hf_token(
                 headers={"Content-Type": "application/json", **ua},
             )
             with _open_no_redirects(req, timeout=30) as resp:
-                return json.loads(resp.read().decode())["access_token"], TRUSTED
+                return _token_field(resp.read(), "access_token"), TRUSTED
         except (OSError, ValueError, KeyError) as exc:
             print(
                 f"::warning::no Trusted Publisher token for {resource} "
@@ -414,7 +422,12 @@ def publish_hf(
     tag: str | None = None
     if how != TRUSTED:
         tag = f"{ref_label}-{commit[:12]}"
-        api.create_tag(repo_id, tag=tag, repo_type="dataset", exist_ok=True)
+        try:
+            api.create_tag(repo_id, tag=tag, repo_type="dataset", exist_ok=True)
+        except Exception as exc:
+            raise PublishError(
+                f"uploaded {repo_id} but could not create tag {tag} ({type(exc).__name__})"
+            ) from None
     return {
         "site": "huggingface",
         "dataset": repo_id,
