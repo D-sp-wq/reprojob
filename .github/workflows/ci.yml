@@ -33,6 +33,12 @@ jobs:
       - name: Run test suite
         run: python -m pytest -q
 
+      - name: Install the optional extras in a fresh environment and import them
+        run: |
+          python -m venv /tmp/extras-env
+          /tmp/extras-env/bin/python -m pip install ".[kaggle,hf]"
+          /tmp/extras-env/bin/python -c "import kaggle.api.kaggle_api_extended, huggingface_hub"
+
       - name: Build and check distributions
         run: |
           python -m pip install build twine

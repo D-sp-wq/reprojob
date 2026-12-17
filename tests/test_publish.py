@@ -741,6 +741,22 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(out["remote_url"], "https://www.kaggle.com/datasets/owner/demo-sample-a")
         self.assertEqual(out["remote_version"], 3)
 
+    def test_publish_kaggle_reports_an_unimportable_kaggle_package(self) -> None:
+        """publish kaggle names the missing module instead of ending in a traceback."""
+        real_import = __import__
+
+        def fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name == "kaggle" or name.startswith("kaggle."):
+                raise ModuleNotFoundError("No module named 'six'", name="six")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {"KAGGLE_API_TOKEN": "test-token"}),
+            mock.patch("builtins.__import__", side_effect=fake_import),
+            self.assertRaisesRegex(publish.PublishError, r"missing module 'six'.*reprojob\[kaggle\]"),
+        ):
+            publish.publish_kaggle(self.root, "demo-sample-a", COMMIT, config=TEST_PUB_CONFIG)
+
     def test_hf_token_refuses_redirects_and_non_https_hub(self) -> None:
         """Hf_token refuses HTTP redirects on OIDC calls and rejects non-HTTPS hubs."""
         handler = publish._NoRedirectHandler()
