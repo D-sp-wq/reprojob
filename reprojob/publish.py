@@ -176,16 +176,17 @@ def verify(
                 side_text = (root / rel).read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
                 side_text = ""
-            side_lines = [ln for ln in side_text.splitlines() if ln.strip()]
-            matched = False
-            if len(side_lines) == 1:
-                m_side = _SIDECAR_LINE.match(side_lines[0].rstrip("\r"))
-                if m_side and m_side.group(1) == listed[target]:
-                    side_name = m_side.group(2)
-                    if side_name.startswith("./"):
-                        side_name = side_name[2:]
-                    matched = side_name in (Path(target).name, target)
-            if not matched:
+            matches = []
+            for line in side_text.splitlines():
+                if not line.strip():
+                    continue
+                entry = _SIDECAR_LINE.fullmatch(line)
+                if not entry:
+                    matches.clear()
+                    break
+                if entry.group(2).removeprefix("./") in (Path(target).name, target):
+                    matches.append(entry.group(1))
+            if matches != [listed[target]]:
                 problems.append(f"{rel} disagrees with SHA256SUMS")
             sidecar_count += 1
         if rel in listed or rel in allowed_meta or rel.startswith(allowed_meta_dirs) or is_sidecar:

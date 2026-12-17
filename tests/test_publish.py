@@ -599,6 +599,23 @@ class PublishTests(unittest.TestCase):
             2,
         )
 
+    def test_multiline_sidecar_requires_one_matching_entry(self) -> None:
+        """Find the named digest among other rows without accepting ambiguous entries."""
+        sidecar = self.root / "raw/x/b.zip.CHECKSUM"
+        sums = (self.root / "SHA256SUMS").read_text(encoding="utf-8")
+        sidecar.write_text(sums, encoding="utf-8")
+        self.assertEqual(publish.verify(self.root, config=TEST_PUB_CONFIG)["sidecar_checksums"], 1)
+        digest = hashlib.sha256(b"bbbb").hexdigest()
+        alias = f"{digest} *./b.zip\n"
+        other = f"{digest}  other.zip\n"
+        sidecar.write_text(other + "\n" + alias, encoding="utf-8")
+        publish.verify(self.root, config=TEST_PUB_CONFIG)
+        for bad in (other, sums + alias, other + "0" * 64 + "  b.zip", sums + "invalid"):
+            with self.subTest(content=bad):
+                sidecar.write_text(bad, encoding="utf-8")
+                with self.assertRaisesRegex(publish.PublishError, "CHECKSUM disagrees"):
+                    publish.verify(self.root, config=TEST_PUB_CONFIG)
+
     def test_sidecar_with_spaces_and_dot_slash_meta_dirs(self) -> None:
         """Sidecars support spaces in filenames and meta_dirs accepts './' prefixes."""
         ds = Path(self.tmp.name) / "spaced-ds"
