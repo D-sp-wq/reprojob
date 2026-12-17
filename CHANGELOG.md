@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Runs in Git repositories with no commits record `git_commit: null` rather than `HEAD`; Git commit metadata must be a successful full lowercase SHA-1 or SHA-256 object ID.
+
 ## 0.2.0 (2026-12-17)
 
 - `manifest.json` records the job's `PYTHONPATH` and `PYTHONHASHSEED` under `environment.job_python_env` (`null` when not set), since both change what a job imports or how it hashes.
