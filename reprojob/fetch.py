@@ -133,6 +133,8 @@ def _extract_archive_atomically(
     dst: Path,
 ) -> None:
     """Stream ``git archive`` for ``commit`` into staging, write inventory, and swap into ``dst``."""
+    if not callable(getattr(tarfile, "data_filter", None)):
+        raise JobError("fetch requires tarfile extraction filters (Python 3.11.4 or newer)")
     dst.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{dst.name}-tmp-", dir=dst.parent))
     tmp_inv: Path | None = None
