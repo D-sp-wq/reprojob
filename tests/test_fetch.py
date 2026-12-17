@@ -424,6 +424,85 @@ class FetchDataTest(unittest.TestCase):
                     self.assertEqual(inv.read_bytes(), old_inv)
                     run_mod.verify_data_inventory(data_root, branch, old_sha)
 
+    def _fake_git(self, script_body: str, name: str = "case") -> Path:
+        """Install a fake ``git`` first on PATH and return a prepared repo root."""
+        work = self.tmp / name
+        work.mkdir(parents=True, exist_ok=True)
+        root = make_repo(
+            work,
+            {"d": toy_job(data_branches=["b1"])},
+            config_toml='[data]\nallowed_branches = ["b1"]\n',
+        )
+        bin_dir = work / "fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake = bin_dir / "git"
+        fake.write_text("#!/bin/sh\n" + script_body, encoding="utf-8")
+        fake.chmod(0o755)
+        patcher = mock.patch.dict(
+            os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return root
+
+    @unittest.skipIf(os.name == "nt", "fake git shell script is POSIX-only")
+    def test_fetch_error_includes_git_stderr(self) -> None:
+        """A failing git fetch reports git's own stderr, not just the exit code."""
+        root = self._fake_git(
+            'echo "fatal: could not read from remote repository" >&2\nexit 128\n'
+        )
+        with self.assertRaisesRegex(
+            run_mod.JobError, "git fetch failed \\(exit 128\\): fatal: could not read"
+        ):
+            fetch_mod.fetch("d", root)
+
+    @unittest.skipIf(os.name == "nt", "fake git shell script is POSIX-only")
+    def test_fetch_times_out_with_clear_error(self) -> None:
+        """A hung git fetch is killed at the timeout with a clear message."""
+        root = self._fake_git("exec sleep 30\n")
+        with (
+            mock.patch.object(fetch_mod, "GIT_FETCH_TIMEOUT_SECONDS", 0.2),
+            self.assertRaisesRegex(run_mod.JobError, "git fetch timed out after 0.2 seconds"),
+        ):
+            fetch_mod.fetch("d", root)
+
+    @unittest.skipIf(os.name == "nt", "fake git shell script is POSIX-only")
+    def test_rev_parse_error_and_timeout(self) -> None:
+        """rev-parse failures keep git's stderr and rev-parse can time out."""
+        root = self._fake_git(
+            'case "$*" in *rev-parse*) echo "fatal: bad ref" >&2; exit 128;; *) exit 0;; esac\n'
+        )
+        with self.assertRaisesRegex(
+            run_mod.JobError, "git rev-parse failed \\(exit 128\\): fatal: bad ref"
+        ):
+            fetch_mod.fetch("d", root)
+
+        root = self._fake_git(
+            'case "$*" in *rev-parse*) exec sleep 30;; *) exit 0;; esac\n', name="case2"
+        )
+        with (
+            mock.patch.object(fetch_mod, "GIT_REV_PARSE_TIMEOUT_SECONDS", 0.2),
+            self.assertRaisesRegex(
+                run_mod.JobError, "git rev-parse timed out after 0.2 seconds"
+            ),
+        ):
+            fetch_mod.fetch("d", root)
+
+    @unittest.skipIf(os.name == "nt", "fake git shell script is POSIX-only")
+    def test_archive_times_out_with_clear_error(self) -> None:
+        """A hung git archive is killed at the timeout with a clear message."""
+        sha = "a" * 40
+        root = self._fake_git(
+            'case "$*" in *rev-parse*) echo "' + sha + '";; *archive*) exec sleep 30;; *) exit 0;; esac\n'
+        )
+        with (
+            mock.patch.object(fetch_mod, "GIT_ARCHIVE_TIMEOUT_SECONDS", 0.2),
+            self.assertRaisesRegex(
+                run_mod.JobError, "git archive timed out after 0.2 seconds"
+            ),
+        ):
+            fetch_mod.fetch("d", root)
+
 
 if __name__ == "__main__":
     unittest.main()
