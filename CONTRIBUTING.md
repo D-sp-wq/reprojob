@@ -42,3 +42,7 @@ Shared synthetic fixtures and fake clients (`make_repo`, `toy_job`, `as_lock_mat
 5. **Security invariants.** Preserve strict path validation (`safe_relpath`), symlink rejection, SHA-256 verification of results and stdout/stderr, non-mutating staging in publishers, and private-only dataset guards.
 6. **Provider terms.** Any example dataset or data source must permit automated collection and storage under its published terms, with a citation URL. Never add code that circumvents rate limits, geographic restrictions, licences, or access controls.
 7. **Keep CI green.** Ensure `ruff check .`, `python -m pytest -q`, and `python -m unittest discover -s tests -q` pass cleanly before opening a pull request.
+
+## Code of Conduct
+
+Everyone who takes part in this project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
