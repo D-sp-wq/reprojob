@@ -35,6 +35,8 @@ import sys
 import tarfile
 import tempfile
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -163,6 +165,15 @@ class KaggleClient(Protocol):
         """Return kernel execution logs for ``ref``."""
 
 
+@contextmanager
+def _sdk_call(operation: str) -> Iterator[None]:
+    """Translate SDK exceptions without printing potentially sensitive response bodies."""
+    try:
+        yield
+    except Exception as exc:
+        raise JobError(f"Kaggle {operation} failed ({type(exc).__name__})") from None
+
+
 class RealKaggle:
     """Adapter over the optional ``kaggle`` package; authenticates from ``KAGGLE_API_TOKEN``."""
 
@@ -171,10 +182,11 @@ class RealKaggle:
             raise JobError(
                 "KAGGLE_API_TOKEN is not set (configure a Kaggle API token in the environment)"
             )
-        from kaggle.api.kaggle_api_extended import KaggleApi
+        with _sdk_call("authentication"):
+            from kaggle.api.kaggle_api_extended import KaggleApi
 
-        self.api = KaggleApi()
-        self.api.authenticate()
+            self.api = KaggleApi()
+            self.api.authenticate()
 
     def username(self) -> str:
         """Return the authenticated Kaggle account username."""
@@ -185,12 +197,14 @@ class RealKaggle:
 
     def push(self, folder: Path, timeout_seconds: int) -> tuple[str, int | None, str | None]:
         """Push ``folder`` as a Kaggle kernel with ``timeout_seconds``."""
-        r = self.api.kernels_push(str(folder), timeout=str(timeout_seconds))
+        with _sdk_call("push"):
+            r = self.api.kernels_push(str(folder), timeout=str(timeout_seconds))
         return r.ref, r.version_number, r.error or None
 
     def status(self, ref: str) -> tuple[str, str | None]:
         """Fetch current execution status for kernel ``ref``."""
-        r = self.api.kernels_status(ref)
+        with _sdk_call("status"):
+            r = self.api.kernels_status(ref)
         parts = ref.split("/")
         version = getattr(r, "version_number", None)
         if len(parts) == 3 and version is not None and str(version).removeprefix("v") != parts[2]:
@@ -218,12 +232,14 @@ class RealKaggle:
 
     def output(self, ref: str, path: Path) -> list[str]:
         """Download output files for kernel ``ref`` into ``path``."""
-        files, _ = self.api.kernels_output(ref, str(path), force=True, quiet=True)
-        return list(files)
+        with _sdk_call("output"):
+            files, _ = self.api.kernels_output(ref, str(path), force=True, quiet=True)
+            return list(files)
 
     def logs(self, ref: str) -> str:
         """Fetch text logs for kernel ``ref``."""
-        return str(self.api.kernels_logs(ref))
+        with _sdk_call("logs"):
+            return str(self.api.kernels_logs(ref))
 
 
 def resolve_kaggle_settings(spec: dict[str, Any], config: ReprojobConfig) -> dict[str, Any]:

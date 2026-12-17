@@ -260,6 +260,19 @@ class PublishTests(unittest.TestCase):
         self.assertIn(".git", upload[1]["ignore_patterns"])
         self.assertEqual(tag[1][1]["tag"], "sample-a-0123456789ab")
 
+    def test_hf_tag_failure_reports_completed_upload(self) -> None:
+        """A failed tag must not hide that the upload already happened."""
+        api = FakeHf()
+        with (
+            mock.patch.object(api, "create_tag", side_effect=RuntimeError("private details\nsecond line")),
+            self.assertRaises(publish.PublishError) as error,
+        ):
+            publish.publish_hf(self.root, "demo", COMMIT, branch="sample", api=api, config=TEST_PUB_CONFIG)
+        self.assertEqual([name for name, _ in api.calls].count("upload_folder"), 1)
+        self.assertIn("uploaded owner/demo", str(error.exception))
+        self.assertIn(f"sample-{COMMIT[:12]}", str(error.exception))
+        self.assertNotIn("private details", str(error.exception))
+
     def test_hf_refuses_a_public_dataset(self) -> None:
         api = FakeHf(private=False)
         with self.assertRaisesRegex(publish.PublishError, "not private"):
@@ -361,6 +374,22 @@ class PublishTests(unittest.TestCase):
         body = json.loads(seen[1][1].decode())
         self.assertEqual((body["resource"], body["subject_token"]), ("datasets/u/d", "jwt"))
         self.assertEqual(seen[1][0], "https://huggingface.co/oauth/token")
+
+        for responses in (
+            [[]],
+            [{"value": "jwt"}, []],
+            [{"value": None}],
+            [{"value": "jwt"}, {"access_token": ""}],
+        ):
+            with (
+                self.subTest(responses=responses),
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch("urllib.request.urlopen", fake(responses.copy())),
+                mock.patch("sys.stderr", io.StringIO()) as warning,
+            ):
+                self.assertEqual(publish.hf_token("datasets/u/d"), ("classic", "HF_TOKEN"))
+                self.assertNotIn("jwt", warning.getvalue())
+                self.assertEqual(len(warning.getvalue().splitlines()), 1)
 
         err = urllib.error.HTTPError("https://huggingface.co/oauth/token", 400, "bad", {}, None)
         with (

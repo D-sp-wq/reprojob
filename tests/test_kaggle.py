@@ -24,6 +24,20 @@ from tests._helpers import FakeKaggle, git, make_repo, toy_job
 
 
 class KaggleJobTest(unittest.TestCase):
+    def test_status_sdk_failure_is_a_single_cli_error(self) -> None:
+        """Report the failed SDK operation without dumping the response body."""
+        client = kaggle_mod.RealKaggle.__new__(kaggle_mod.RealKaggle)
+        client.api = SimpleNamespace(
+            config_values={"username": "demo"},
+            kernels_status=mock.Mock(side_effect=RuntimeError("private details\nsecond line")),
+        )
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            code = kaggle_mod.main(["status", "toy", "--root", str(self.root)], client=client)
+        self.assertEqual(code, 2)
+        self.assertIn("status", err.getvalue())
+        self.assertNotIn("private details", err.getvalue())
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+
     def test_missing_username_is_a_job_error(self) -> None:
         client = kaggle_mod.RealKaggle.__new__(kaggle_mod.RealKaggle)
         for config in ({}, {"username": None}, {"username": "   "}):
