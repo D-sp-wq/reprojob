@@ -1,0 +1,78 @@
+# Governance
+
+`reprojob` is a personal open-source project. It is not run by a company,
+foundation or other organization. This document says who decides what, and
+how changes and releases happen.
+
+## Roles
+
+**Maintainer.** The project has one maintainer,
+[@javadzareei](https://github.com/javadzareei), who owns the repository.
+
+**Contributors.** Anyone who reports an issue, comments on one, reviews a pull
+request or sends one is a contributor. No permission is needed to take part.
+
+## Maintainer responsibilities
+
+The maintainer:
+
+- reviews pull requests and decides whether to merge them;
+- triages issues, and labels work that is open to contributors with
+  `good first issue` or `help wanted`;
+- keeps CI on `main` passing;
+- handles vulnerability reports privately, as described in
+  [SECURITY.md](SECURITY.md);
+- enforces the [Code of Conduct](CODE_OF_CONDUCT.md);
+- publishes releases.
+
+## How decisions are made
+
+The maintainer makes the final decision on every change. Discussion happens in
+public, in issues and pull request reviews, except for vulnerability reports,
+which stay private until a fix is released.
+
+Small fixes, tests and documentation changes can go straight to a pull
+request. Please open an issue first, and wait for the maintainer's view,
+before you work on a change that:
+
+- adds a runtime dependency;
+- changes public behaviour: an API, a command-line flag or exit code, or a file
+  or record format;
+- changes the security model described in [SECURITY.md](SECURITY.md).
+
+## How a pull request is accepted
+
+A pull request from a contributor is merged when:
+
+- CI passes: lint, tests and the commit-hygiene check;
+- it follows [CONTRIBUTING.md](CONTRIBUTING.md), including tests for new
+  behaviour and bug fixes;
+- the maintainer has reviewed and approved it.
+
+This project requires you to say in the pull request description when AI tools
+helped write the change, as [CONTRIBUTING.md](CONTRIBUTING.md) explains. The
+commit-hygiene check rejects AI co-author trailers, AI session or task links
+and "Generated with" footers in commit messages and pull request descriptions,
+so leave those out.
+
+## Releases
+
+Only the maintainer publishes releases. A release goes like this:
+
+1. A pull request sets the new version and moves the `Unreleased` entries in
+   [CHANGELOG.md](CHANGELOG.md) under that version.
+2. It is merged once CI passes.
+3. The maintainer pushes a `vX.Y.Z` tag. The `Release` workflow
+   (`.github/workflows/release.yml`) lints, tests and builds the package, then
+   publishes it to PyPI with Trusted Publishing, so no PyPI token is stored in
+   this repository.
+
+## Security
+
+Report vulnerabilities privately through the repository's **Security** tab
+("Report a vulnerability"), not in a public issue. [SECURITY.md](SECURITY.md)
+describes the security model and the reporting process.
+
+## Changes to this document
+
+This document changes through pull requests that the maintainer approves.
