@@ -66,6 +66,9 @@ Only the maintainer publishes releases. A release goes like this:
    (`.github/workflows/release.yml`) lints, tests and builds the package, then
    publishes it to PyPI with Trusted Publishing, so no PyPI token is stored in
    this repository.
+4. The maintainer publishes a GitHub release for the tag with GitHub's
+   generated release notes, which name the author of every pull request merged
+   since the last release and list first-time contributors.
 
 ## Security
 

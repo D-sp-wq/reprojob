@@ -229,6 +229,19 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 - [Roadmap and good first issues](ROADMAP.md)
 - [Example specs, dataset, and GitHub Actions templates](examples/)
 
+## Contributing
+
+New here? Pick an issue nobody is working on yet:
+
+- [Good first issues nobody has opened a pull request for yet](https://github.com/javadzareei/reprojob/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20-linked%3Apr).
+  Each one names the code to change and how to check the result.
+- [Help wanted](https://github.com/javadzareei/reprojob/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22%20-linked%3Apr): larger tasks. Please comment with your plan before
+  you start.
+
+Comment on the issue before you start so two people don't work on the same change. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks, and report security problems as described in
+[SECURITY.md](SECURITY.md), not in a public issue. Every merged pull request is credited to its author in the GitHub release notes.
+
 ## AI use
 
 AI coding agents helped write the code, documentation, and tests. People and other AI reviewers reviewed the work. The MIT licence provides the software without warranty.
