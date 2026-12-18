@@ -43,6 +43,12 @@ Shared synthetic fixtures and fake clients (`make_repo`, `toy_job`, `as_lock_mat
 6. **Provider terms.** Any example dataset or data source must permit automated collection and storage under its published terms, with a citation URL. Never add code that circumvents rate limits, geographic restrictions, licences, or access controls.
 7. **Keep CI green.** Ensure `ruff check .`, `python -m pytest -q`, and `python -m unittest discover -s tests -q` pass cleanly before opening a pull request.
 
+## Recognition
+
+Every merged pull request is credited in [CONTRIBUTORS.md](CONTRIBUTORS.md) and
+in the release notes, and issue reports, reviews and discussion count as
+contributions too. [GOVERNANCE.md](GOVERNANCE.md#recognition) has the details.
+
 ## Code of Conduct
 
 Everyone who takes part in this project is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
