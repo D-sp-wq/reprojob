@@ -35,6 +35,7 @@ from reprojob.config import (
     PublishConfig,
     load_config,
 )
+from reprojob.kaggle import kaggle_import_error
 from reprojob.run import JobError, safe_relpath, sha256_file
 
 HF_HUB = "https://huggingface.co"
@@ -555,7 +556,10 @@ def publish_kaggle(
         if api is None:
             if not os.environ.get("KAGGLE_API_TOKEN"):
                 raise PublishError("KAGGLE_API_TOKEN is not set")
-            from kaggle.api.kaggle_api_extended import KaggleApi
+            try:
+                from kaggle.api.kaggle_api_extended import KaggleApi
+            except ImportError as exc:
+                raise PublishError(kaggle_import_error(exc)) from None
 
             api = KaggleApi()
             api.authenticate()

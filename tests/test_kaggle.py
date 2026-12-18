@@ -38,6 +38,26 @@ class KaggleJobTest(unittest.TestCase):
         self.assertNotIn("private details", err.getvalue())
         self.assertEqual(len(err.getvalue().splitlines()), 1)
 
+    def test_unimportable_kaggle_package_is_reported_as_an_install_problem(self) -> None:
+        """A kaggle package that fails to import names the missing module and the install command."""
+        real_import = __import__
+
+        def fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name == "kaggle" or name.startswith("kaggle."):
+                raise ModuleNotFoundError("No module named 'six'", name="six")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {"KAGGLE_API_TOKEN": "test-token"}),
+            mock.patch("builtins.__import__", side_effect=fake_import),
+            self.assertRaises(run_mod.JobError) as caught,
+        ):
+            kaggle_mod.RealKaggle()
+        message = str(caught.exception)
+        self.assertIn("missing module 'six'", message)
+        self.assertIn('pip install "reprojob[kaggle]"', message)
+        self.assertNotIn("authentication", message)
+
     def test_missing_username_is_a_job_error(self) -> None:
         client = kaggle_mod.RealKaggle.__new__(kaggle_mod.RealKaggle)
         for config in ({}, {"username": None}, {"username": "   "}):

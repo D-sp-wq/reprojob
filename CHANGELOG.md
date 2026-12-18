@@ -6,6 +6,7 @@
 
 ## 0.2.0 (2026-12-17)
 
+- The `kaggle` extra also installs `six`. kaggle 2.2.5 imports it without listing it as a dependency, and python-dateutil 4 no longer brings it in, so `pip install "reprojob[kaggle]"` in a new environment gave a kaggle package that could not be imported. When the kaggle package cannot be imported, reprojob now says so and names the missing module, instead of `Kaggle authentication failed (ModuleNotFoundError)` (`kaggle` commands) or a traceback (`publish kaggle`). CI now installs both extras in a fresh environment and imports them.
 - `manifest.json` records the job's `PYTHONPATH` and `PYTHONHASHSEED` under `environment.job_python_env` (`null` when not set), since both change what a job imports or how it hashes.
 - `reprojob fetch` clears the write bits on fetched data files, so a job cannot change shared data through a `symlink` or `hardlink` mount by accident (a job running as root still can).
 - Configuration that reprojob finds by itself (`BUNDLE_INFO.json`, `reprojob.toml`, `reprojob.json`) is no longer read through a symlink, and a symlinked `pyproject.toml` is skipped. A file passed with `--config` or `REPROJOB_CONFIG` may still be a symlink.

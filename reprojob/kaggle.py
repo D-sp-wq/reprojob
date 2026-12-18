@@ -165,11 +165,19 @@ class KaggleClient(Protocol):
         """Return kernel execution logs for ``ref``."""
 
 
+def kaggle_import_error(exc: ImportError) -> str:
+    """Describe an ``ImportError`` from the optional ``kaggle`` package as an install problem."""
+    missing = f"missing module {exc.name!r}" if exc.name else type(exc).__name__
+    return f'the kaggle package could not be imported ({missing}); run: pip install "reprojob[kaggle]"'
+
+
 @contextmanager
 def _sdk_call(operation: str) -> Iterator[None]:
     """Translate SDK exceptions without printing potentially sensitive response bodies."""
     try:
         yield
+    except ImportError as exc:
+        raise JobError(kaggle_import_error(exc)) from None
     except Exception as exc:
         raise JobError(f"Kaggle {operation} failed ({type(exc).__name__})") from None
 
