@@ -741,6 +741,44 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(out["remote_url"], "https://www.kaggle.com/datasets/owner/demo-sample-a")
         self.assertEqual(out["remote_version"], 3)
 
+    def test_publish_kaggle_does_not_report_stale_version_when_response_omits_it(self) -> None:
+        """Updating an existing dataset leaves remote_version None when the SDK response omits it."""
+
+        class VersionlessUpdateApi(FakeKaggleDs):
+            def __init__(self) -> None:
+                super().__init__(exists=True)
+                self.version = 4
+
+            def dataset_list(self, mine: bool = False, search: str | None = None, page: int = 1) -> list[Any]:
+                if page > 1:
+                    return []
+                return [
+                    SimpleNamespace(
+                        ref="owner/demo-sample-a",
+                        is_private=True,
+                        current_version_number=self.version,
+                    )
+                ]
+
+            def dataset_create_version(self, folder: str, notes: str, **kw: Any) -> Any:
+                super().dataset_create_version(folder, notes, **kw)
+                self.version += 1
+                return SimpleNamespace(
+                    ref="owner/demo-sample-a",
+                    url="https://www.kaggle.com/datasets/owner/demo-sample-a",
+                    status="ok",
+                    error=None,
+                )
+
+        out = publish.publish_kaggle(
+            self.root,
+            "demo-sample-a",
+            COMMIT,
+            api=VersionlessUpdateApi(),
+            config=TEST_PUB_CONFIG,
+        )
+        self.assertIsNone(out["remote_version"])
+
     def test_publish_kaggle_reports_an_unimportable_kaggle_package(self) -> None:
         """publish kaggle names the missing module instead of ending in a traceback."""
         real_import = __import__

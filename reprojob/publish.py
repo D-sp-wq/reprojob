@@ -595,10 +595,6 @@ def publish_kaggle(
                 str(folder), public=False, quiet=True, convert_to_csv=False, dir_mode="zip"
             )
     normalized = _validate_kaggle_dataset_response(res, ref)
-    if normalized["remote_version"] is None and exists:
-        existing_ver = getattr(existing, "current_version_number", None)
-        if existing_ver is not None:
-            normalized["remote_version"] = existing_ver
     return {
         "site": "kaggle",
         "dataset": ref,
