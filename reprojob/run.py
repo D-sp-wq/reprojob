@@ -879,7 +879,10 @@ def git_commit(root: Path) -> str | None:
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return res.stdout.strip() or None
+    if res.returncode != 0:
+        return None
+    commit = res.stdout.strip()
+    return commit if re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit) else None
 
 
 def git_dirty(root: Path, paths: list[str]) -> bool | None:
