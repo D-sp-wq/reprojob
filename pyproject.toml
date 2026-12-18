@@ -27,7 +27,7 @@ dependencies = []
 # kaggle 2.2.5 imports six without listing it, and python-dateutil 4 no longer installs it.
 kaggle = ["kaggle", "six"]
 hf = ["huggingface_hub"]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "pytest-cov", "ruff"]
 
 [project.scripts]
 reprojob = "reprojob.cli:main"
