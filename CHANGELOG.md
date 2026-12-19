@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+## 0.2.0 (2026-12-18)
+
 - Runs in Git repositories with no commits record `git_commit: null` rather than `HEAD`; Git commit metadata must be a successful full lowercase SHA-1 or SHA-256 object ID.
-
-## 0.2.0 (2026-12-17)
-
+- reprojob needs Python 3.11.4 or later, the first version with `tarfile.data_filter`, and a source checkout on an older Python stops before it stages anything or starts `git archive`. No unfiltered extraction path is used.
+- `reprojob fetch` errors include Git's own message, and Git calls time out (300 seconds for `fetch` and `archive`, 60 for `rev-parse`) instead of waiting forever on a hung remote.
+- A multi-line checksum sidecar verifies the row for the named file: exactly one row must match its name and digest. A malformed row, duplicate name, missing target or wrong digest still fails.
+- `publish hf` checks both Trusted Publisher token fields and falls back when the response is malformed. If tagging fails after an upload, the error names the uploaded dataset and the tag. Kaggle SDK failures are reported without printing response bodies.
+- `publish kaggle` reports `remote_version` as `null` when the Kaggle SDK response has no version, instead of the version from before the upload.
 - The `kaggle` extra also installs `six`. kaggle 2.2.5 imports it without listing it as a dependency, and python-dateutil 4 no longer brings it in, so `pip install "reprojob[kaggle]"` in a new environment gave a kaggle package that could not be imported. When the kaggle package cannot be imported, reprojob now says so and names the missing module, instead of `Kaggle authentication failed (ModuleNotFoundError)` (`kaggle` commands) or a traceback (`publish kaggle`). CI now installs both extras in a fresh environment and imports them.
 - `manifest.json` records the job's `PYTHONPATH` and `PYTHONHASHSEED` under `environment.job_python_env` (`null` when not set), since both change what a job imports or how it hashes.
 - `reprojob fetch` clears the write bits on fetched data files, so a job cannot change shared data through a `symlink` or `hardlink` mount by accident (a job running as root still can).
@@ -30,6 +34,8 @@
 - `[data.refs]` values must be full, safe Git ref names under `refs/`.
 - `git_commit` and `inputs_dirty` come from Git whenever the root is a Git checkout; `BUNDLE_INFO.json` is only used inside an extracted bundle.
 - Symlinks a job leaves in its work tree are listed in the new `result_symlinks` manifest field instead of being skipped, and a file whose execute bit changed counts as a changed result.
+
+Project files: issue forms, a pull request template, a governance document, a current status section in the roadmap, a pinned PyPI publish action, a weekly Dependabot check for GitHub Actions, a Contributing section in the README and a CONTRIBUTORS.md file.
 
 ## 0.1.0 (2026-12-07)
 
