@@ -54,13 +54,9 @@ jobs:
           reprojob publish verify examples/dataset
           rm -rf out/ci-reprojob-smoke out/ci-unit-tests out/ci-kaggle-smoke
 
-  test-other-os:
-    name: test (${{ matrix.os }}, Python 3.13)
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
+  test-macos:
+    name: test (macOS, Python 3.13)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

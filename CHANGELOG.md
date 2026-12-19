@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The package version is set in one place, `reprojob/__init__.py`; `pyproject.toml` reads it at build time.
-- CI pins every GitHub Action to a commit, checks out without saved credentials, lints the workflows with zizmor, reports test coverage, and runs the test suite on macOS and Windows as well as Linux.
+- CI pins every GitHub Action to a commit, checks out without saved credentials, lints the workflows with zizmor, reports test coverage, and runs the test suite on macOS as well as Linux.
 
 ## 0.2.0 (2026-12-18)
 
