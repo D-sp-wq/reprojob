@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reprojob"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Run named, declarative compute jobs reproducibly locally, in CI, or on Kaggle kernels."
 readme = "README.md"
 license = "MIT"
@@ -31,6 +31,9 @@ dev = ["pytest", "pytest-cov", "ruff"]
 
 [project.scripts]
 reprojob = "reprojob.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "reprojob.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["reprojob*"]
