@@ -43,6 +43,14 @@ Shared synthetic fixtures and fake clients (`make_repo`, `toy_job`, `as_lock_mat
 6. **Provider terms.** Any example dataset or data source must permit automated collection and storage under its published terms, with a citation URL. Never add code that circumvents rate limits, geographic restrictions, licences, or access controls.
 7. **Keep CI green.** Ensure `ruff check .`, `python -m pytest -q`, and `python -m unittest discover -s tests -q` pass cleanly before opening a pull request.
 
+## Changelog line
+
+Please do not edit `CHANGELOG.md` in a pull request. Instead, fill in the
+"Changelog line" section of the pull request description with one sentence
+for users, or `none` for tests, CI and docs-only changes. The maintainer adds
+these lines to `CHANGELOG.md` at release time, so pull requests merged on the
+same day never conflict there.
+
 ## Recognition
 
 Every merged pull request is credited in [CONTRIBUTORS.md](CONTRIBUTORS.md) and
