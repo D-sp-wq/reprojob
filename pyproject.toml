@@ -23,6 +23,12 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/javadzareei/reprojob"
+Repository = "https://github.com/javadzareei/reprojob"
+Issues = "https://github.com/javadzareei/reprojob/issues"
+Changelog = "https://github.com/javadzareei/reprojob/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
 # kaggle 2.2.5 imports six without listing it, and python-dateutil 4 no longer installs it.
 kaggle = ["kaggle", "six"]
