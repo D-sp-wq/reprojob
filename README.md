@@ -1,6 +1,11 @@
 # reprojob
 
-Run named, declarative compute jobs reproducibly — locally, on a GitHub Actions runner, or offloaded asynchronously to a free private Kaggle kernel (Kaggle's API name for a runnable Notebook/script) — with zero runtime dependencies outside the Python standard library.
+[![PyPI](https://img.shields.io/pypi/v/reprojob)](https://pypi.org/project/reprojob/)
+[![Python](https://img.shields.io/pypi/pyversions/reprojob)](https://pypi.org/project/reprojob/)
+[![CI](https://github.com/javadzareei/reprojob/actions/workflows/ci.yml/badge.svg)](https://github.com/javadzareei/reprojob/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/javadzareei/reprojob/blob/main/LICENSE)
+
+Run a job, get a manifest that proves what ran: hashes of inputs, outputs and environment. Jobs run locally, on a GitHub Actions runner, or offloaded to a free private Kaggle kernel, with no runtime dependencies outside the Python standard library.
 
 ## Why reprojob?
 

@@ -4,14 +4,14 @@
 
 ## Planned Milestones
 
-### 0.2.0 — Developer Experience and Verification Tooling
+### 0.3.0 — Developer Experience and Verification Tooling
 - Standalone `reprojob verify <out-dir>` subcommand to re-verify local `run` output directories against `manifest.json` (matching `reprojob kaggle verify`).
 - `reprojob diff <manifest-a> <manifest-b>` to summarize environment, input listing, timing, and output hash differences between two runs.
 - Strict reproducibility mode (`--strict`) to distinguish lock mismatch, failed exact checks, and ordinary non-zero exits in CI.
 - Minimal inherited child environment with explicit allowlist, manifest/artifact redaction, and an OIDC-only Hugging Face publishing mode (`--oidc-only`).
 - JSON Schema file exported for job specifications (`schemas/job.schema.json`) to enable editor autocompletion and validation.
 
-### 0.3.0 — Extended Backends and Artifact Inspection
+### 0.4.0 — Extended Backends and Artifact Inspection
 - Online remote dataset version and digest capture at `reprojob kaggle submit` time for `kaggle.dataset_sources` and `model_sources`.
 - Richer lockfile parsers (support for `uv.lock` and `pip freeze` / PEP 508 environment markers in addition to `requirements.lock`).
 - Structured `--json` output mode across all CLI subcommands for scripting and CI pipelines.
