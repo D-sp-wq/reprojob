@@ -1011,5 +1011,25 @@ class RegressionFixesTest(unittest.TestCase):
         )
 
 
+def test_parse_job_bytes_lock_packages_uses_project_lock_file():
+    spec = toy_job(lock={"packages": ["numpy"]})
+    config = ReprojobConfig(lock=LockConfig(file="locks/req.lock"))
+
+    parsed, _ = run_mod.parse_job_bytes("job", json.dumps(spec).encode(), config=config)
+
+    assert parsed["lock"]["packages"] == ["numpy"]
+
+
+def test_parse_job_bytes_lock_packages_without_any_lock_file_fails():
+    spec = toy_job(lock={"packages": ["numpy"]})
+
+    try:
+        run_mod.parse_job_bytes("job", json.dumps(spec).encode())
+    except run_mod.JobError as exc:
+        assert "needs lock.file" in str(exc)
+    else:
+        raise AssertionError("expected JobError for lock.packages without lock.file")
+
+
 if __name__ == "__main__":
     unittest.main()
