@@ -210,6 +210,22 @@ class RunJobTest(unittest.TestCase):
             ]
         )
 
+    def test_a_job_killed_by_a_signal_exits_128_plus_the_signal_number(self) -> None:
+        """A signal death is recorded and returned as 128 + N, not as a negative code."""
+        if os.name != "posix":
+            self.skipTest("POSIX signals only")
+        killed = toy_job(
+            command=["{python}", "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
+        )
+        del killed["expect_stdout"]
+        root = make_repo(self.tmp, {"killed": killed})
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("killed", root, out), 128 + signal.SIGKILL)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["exit_code"], 128 + signal.SIGKILL)
+        self.assertEqual(m["signal"], signal.SIGKILL)
+        self.assertFalse(m["timed_out"])
+
     def test_expected_hashes(self) -> None:
         made = "toy/sub/made.txt"
         good = hashlib.sha256(b"made\n").hexdigest()

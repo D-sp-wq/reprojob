@@ -191,11 +191,11 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 |---|---|
 | `0` | Success (all enforced checks passed) |
 | `1` | Verification failure (`kaggle verify`, `publish verify`) or Kaggle/publish runtime error |
-| `2` | Invalid CLI usage, bad job spec or config, missing configured lockfile, symlinked/unsafe inputs, non-empty `--out` directory, or Git error |
+| `2` | Invalid CLI usage, bad job spec or config, missing configured lockfile, symlinked/unsafe inputs, non-empty `--out` directory, or Git error; also a run that failed after the job ended (`post_run_error` in `manifest.json`, which `kaggle collect/verify` report the same way) |
 | `3` | Job exited `0`, but `expect_stdout` or `expect_sha256` differed under a matching lock (`exact_checks_enforced: true`); with `kaggle collect/verify --strict`, also when the kernel did not match the lock or exact checks differed without being enforced |
 | `75` | Kaggle kernel is still queued or running (`EX_TEMPFAIL` — run `reprojob kaggle collect` again later) |
 | `124` | Job exceeded `timeout_minutes` (kills the job's process group on POSIX) |
-| *other* | The compute job's own non-zero exit code (or `126`/`127` if `command[0]` cannot be executed) |
+| *other* | The compute job's own non-zero exit code (or `126`/`127` if `command[0]` cannot be executed); a job killed by signal N exits `128 + N` (for example `137` for `SIGKILL`) and `manifest.json` records N in `signal` |
 
 ## Security Notes
 

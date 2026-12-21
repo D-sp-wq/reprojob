@@ -1339,6 +1339,11 @@ def run(
             max_log_bytes,
         )
         wall = round(time.monotonic() - t0, 3)
+        # Popen reports a job killed by signal N as -N. Record 128 + N, the status a shell
+        # reports, so the manifest, the CLI exit status and the Kaggle bootstrap agree.
+        killed_by = -code if code < 0 else None
+        if killed_by is not None:
+            code = 128 + killed_by
 
         post_error: str | None = None
         if spec["data_branches"]:
@@ -1366,6 +1371,7 @@ def run(
         "finished_utc": utc_now(),
         "wall_seconds": wall,
         "exit_code": code,
+        "signal": killed_by,
         "timed_out": timed_out,
         "output_truncated": truncated,
     }
