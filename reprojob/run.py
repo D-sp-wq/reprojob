@@ -84,6 +84,8 @@ MAX_LOG_BYTES = 256 * 1024 * 1024
 JOB_PYTHON_ENV_RECORDED = ("PYTHONPATH", "PYTHONHASHSEED")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 SYMLINK_PREFIX = "symlink:"
+# A command name that runs Python: python, python3, python3.12, pythonw, python.exe and so on.
+PYTHON_NAME = re.compile(r"^python(\d+(\.\d+)*)?w?(\.exe)?$", re.IGNORECASE)
 
 # Variables a job inherits from the caller without being listed in ``pass_env``: what an
 # interpreter, a shell and common numeric libraries need to start, and nothing that usually
@@ -959,12 +961,31 @@ def mem_total_mb() -> int | None:
     return None
 
 
+def job_interpreter(command: list[str]) -> str:
+    """Return the Python a job runs: ``command[0]`` when it names a Python, else ``sys.executable``.
+
+    ``"{python}"`` is reprojob's own interpreter. A command that starts with anything else that
+    is not a Python (a shell, for example) falls back to ``sys.executable`` too.
+    """
+    first = command[0]
+    if first != "{python}" and PYTHON_NAME.match(Path(first).name):
+        return first
+    return sys.executable
+
+
 def environment(
     root: Path,
     python: str,
     lock_config: LockConfig | None = None,
+    *,
+    env: dict[str, str] | None = None,
+    cwd: Path | None = None,
 ) -> dict[str, Any]:
-    """Inspect the Python interpreter, checked packages, lock status, and host hardware."""
+    """Inspect the Python interpreter, checked packages, lock status, and host hardware.
+
+    The probe runs ``python`` with ``env`` (default: ``os.environ``) in ``cwd``, as the job runs,
+    so ``PYTHONPATH``, user site-packages and a relative path resolve the way they do for the job.
+    """
     lock_cfg = lock_config or LockConfig()
     pins = lock_pins(root, lock_cfg.file)
     # With a lockfile but no explicit package list, every pinned package is checked, so
@@ -975,7 +996,12 @@ def environment(
         else sorted(pins)
     )
     probe = (
-        "import importlib.metadata as md, json, platform, sys\n"
+        # Leave out the probe's working directory, so a job file such as json.py there
+        # can't replace the modules the probe imports.
+        "import sys\n"
+        "if not getattr(sys.flags, 'safe_path', False):\n"
+        "    del sys.path[0]\n"
+        "import importlib.metadata as md, json, platform\n"
         "pkgs = {}\n"
         "for name in json.loads(sys.argv[1]):\n"
         "    try:\n"
@@ -990,7 +1016,9 @@ def environment(
     )
     try:
         res = subprocess.run(
-            [python, "-I", "-c", probe, json.dumps(checked_packages)],
+            [python, "-c", probe, json.dumps(checked_packages)],
+            cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
             timeout=60,
@@ -1412,7 +1440,9 @@ def run(
                 }
             )
         removed = sorted(set(before) - set(after))
-        env_info = environment(root, python, lock_cfg)
+        env_info = environment(
+            root, job_interpreter(spec["command"]), lock_cfg, env=env, cwd=work_cwd
+        )
         # Variables that change which code a job imports or how it hashes: recorded so a
         # rerun can tell whether it used the same setting (None means it was not set).
         env_info["job_python_env"] = {name: env.get(name) for name in JOB_PYTHON_ENV_RECORDED}
