@@ -7,6 +7,7 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -25,6 +26,7 @@ from tests._helpers import as_lock_match, git, make_repo, toy_job
 INSTALLED = importlib.metadata.version("reprojob")
 
 REPO = Path(__file__).resolve().parent.parent
+PRINT_SHADOW_VERSION = "import importlib.metadata as md; print(md.version('shadow-pkg'))"
 _PROC_ROOT = Path("/proc")
 
 
@@ -322,6 +324,61 @@ class ConfigurableLockAndDataMountTest(unittest.TestCase):
         # Per-job allowed_data_branches is honored when config has no allowlist
         spec, _ = run_mod.load_job("job-allowed-data", root / "jobs")
         self.assertEqual(spec["data_branches"], ["sample-branch"])
+
+    def _shadow_dist(self, where: Path, version: str) -> None:
+        """Write a metadata-only ``shadow-pkg`` distribution into ``where``."""
+        dist = where / f"shadow_pkg-{version}.dist-info"
+        dist.mkdir(parents=True)
+        (dist / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: shadow-pkg\nVersion: {version}\n", encoding="utf-8"
+        )
+
+    def test_lock_probe_sees_the_jobs_python_path(self) -> None:
+        """Package versions come from the job's own PYTHONPATH and working directory."""
+        job = toy_job(
+            command=["{python}", "-c", PRINT_SHADOW_VERSION],
+            env={"PYTHONPATH": "vendor"},
+            lock={"file": "locks/requirements.lock", "packages": ["shadow-pkg"]},
+        )
+        del job["expect_stdout"]
+        root = make_repo(self.tmp, {"shadow": job}, lock_content="shadow-pkg==0.0.1\n")
+        self._shadow_dist(root / "toy" / "sub" / "vendor", "0.0.1")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "vendored distribution")
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("shadow", root, out), 0)
+        self.assertEqual((out / "stdout.txt").read_text(encoding="utf-8").strip(), "0.0.1")
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["environment"]["packages"], {"shadow-pkg": "0.0.1"})
+        self.assertTrue(m["environment"]["matches_lock"])
+        self.assertTrue(m["exact_checks_enforced"])
+
+    @unittest.skipUnless(os.name == "posix", "uses a shell-script interpreter")
+    def test_lock_probe_uses_the_jobs_python_interpreter(self) -> None:
+        """A job that names its own Python has that interpreter probed, not reprojob's."""
+        vendor = self.tmp / "other-env"
+        self._shadow_dist(vendor, "0.0.1")
+        wrapper = self.tmp / "bin" / "python3"
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            f"#!/bin/sh\nPYTHONPATH={shlex.quote(str(vendor))} exec "
+            f'{shlex.quote(sys.executable)} "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        job = toy_job(
+            command=[str(wrapper), "-c", PRINT_SHADOW_VERSION],
+            lock={"file": "locks/requirements.lock", "packages": ["shadow-pkg"]},
+        )
+        del job["expect_stdout"]
+        root = make_repo(self.tmp, {"other": job}, lock_content="shadow-pkg==0.0.1\n")
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("other", root, out), 0)
+        self.assertEqual((out / "stdout.txt").read_text(encoding="utf-8").strip(), "0.0.1")
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["environment"]["interpreter"], str(wrapper))
+        self.assertEqual(m["environment"]["packages"], {"shadow-pkg": "0.0.1"})
+        self.assertTrue(m["environment"]["matches_lock"])
 
     def test_data_mount_avoids_full_copy_by_default(self) -> None:
         """Default data_mode='symlink' mounts data branches without copying files."""
