@@ -722,6 +722,51 @@ class KaggleJobTest(unittest.TestCase):
         )
         self.assertEqual(kaggle_mod.verify(extra_res), 1)
 
+    def test_a_job_killed_by_a_signal_is_collected_with_its_exit_code(self) -> None:
+        """A signal death on Kaggle is a job failure, not a bootstrap/manifest mismatch."""
+        if os.name != "posix":
+            self.skipTest("POSIX signals only")
+        killed = toy_job(
+            command=["{python}", "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
+        )
+        del killed["expect_stdout"]
+        root = make_repo(self.tmp / "r3", {"toy": killed})
+        fake = FakeKaggle(self.tmp / "r3")
+        self.assertEqual(kaggle_mod.submit("toy", fake, root), 0)
+        got = self.tmp / "r3" / "got"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(kaggle_mod.collect("toy", fake, got, None, root=root), 137)
+        m = json.loads((got / DEFAULT_RESULT_DIR / "manifest.json").read_text(encoding="utf-8"))
+        boot = json.loads((got / "kaggle_bootstrap.json").read_text(encoding="utf-8"))
+        self.assertEqual((m["exit_code"], m["signal"], boot["run_job_exit"]), (137, 9, 137))
+
+    def test_verify_accepts_post_run_error_and_old_negative_exit_codes(self) -> None:
+        """``run`` exits 2 after a post_run_error, and older runners stored ``-N`` for signals."""
+        fake = FakeKaggle(self.tmp)
+        self.assertEqual(kaggle_mod.submit("toy", fake, self.root), 0)
+        good = self.tmp / "good"
+        self.assertEqual(kaggle_mod.collect("toy", fake, good, None, root=self.root), 0)
+
+        def variant(name: str, run_job_exit: int, **manifest_fields: object) -> Path:
+            target = self.tmp / name
+            shutil.copytree(good, target)
+            boot_p = target / "kaggle_bootstrap.json"
+            boot = json.loads(boot_p.read_text(encoding="utf-8"))
+            boot["run_job_exit"] = run_job_exit
+            boot_p.write_text(json.dumps(boot), encoding="utf-8")
+            man_p = target / DEFAULT_RESULT_DIR / "manifest.json"
+            man = json.loads(man_p.read_text(encoding="utf-8"))
+            man.update(manifest_fields)
+            man_p.write_text(json.dumps(man), encoding="utf-8")
+            return target
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            post_err = variant("post-err", 2, post_run_error="recording the results failed: disk full")
+            self.assertEqual(kaggle_mod.verify(post_err), 2)
+            self.assertEqual(kaggle_mod.verify(variant("post-err-bad", 9, post_run_error="x")), 1)
+            self.assertEqual(kaggle_mod.verify(variant("old-signal", 247, exit_code=-9)), 137)
+            self.assertEqual(kaggle_mod.verify(variant("old-signal-bad", 137, exit_code=-9)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

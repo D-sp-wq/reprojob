@@ -72,6 +72,8 @@ from reprojob.run import (
 )
 
 PENDING_EXIT = 75
+# `reprojob run` exits 2 when it fails after writing the manifest (`post_run_error`).
+POST_RUN_ERROR_EXIT = 2
 RECEIPT_VERSION = 2
 _RUNTIME_FILES = ("__init__.py", "config.py", "run.py")
 _OWNER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
@@ -887,7 +889,11 @@ def _verify_dir(
         return 1, False
     if "run_job_exit" in boot:
         run_exit = boot["run_job_exit"]
-        if not isinstance(run_exit, int) or isinstance(run_exit, bool) or run_exit != exit_code:
+        if (
+            not isinstance(run_exit, int)
+            or isinstance(run_exit, bool)
+            or run_exit != _expected_run_job_exit(exit_code, manifest.get("post_run_error"))
+        ):
             print(
                 f"verify: bootstrap run_job_exit {run_exit!r} disagrees with manifest exit_code "
                 f"{exit_code!r}",
@@ -1050,10 +1056,24 @@ def _verify_dir(
     problems = _unenforced_problems(manifest, env)
     for problem in problems:
         print(f"verify: warning: {problem}", file=sys.stderr)
+    post_run_error = manifest.get("post_run_error")
+    if isinstance(post_run_error, str):
+        print(f"verify: the run failed after the job ended: {post_run_error}", file=sys.stderr)
+        return POST_RUN_ERROR_EXIT, True
     if strict and problems and int(exit_code) == 0:
         print("verify: --strict: treating the warnings above as a failed check", file=sys.stderr)
         return MISMATCH_EXIT, True
-    return int(exit_code), True
+    # Runners before the signal fix stored a job killed by signal N as -N.
+    return (128 - exit_code if exit_code < 0 else int(exit_code)), True
+
+
+def _expected_run_job_exit(exit_code: int, post_run_error: Any) -> int:
+    """Return the ``reprojob run`` exit status that agrees with a manifest's outcome."""
+    if isinstance(post_run_error, str):
+        # run() writes the manifest, then raises, and the CLI exits 2.
+        return POST_RUN_ERROR_EXIT
+    # Older runners stored a signal death as -N, and the CLI then exited with -N & 0xFF.
+    return exit_code & 0xFF if exit_code < 0 else exit_code
 
 
 def _unenforced_problems(manifest: dict[str, Any], env: dict[str, Any]) -> list[str]:
@@ -1095,8 +1115,8 @@ def verify(
     A zero exit code does not cover a lock mismatch or exact checks that differed without being
     enforced; both are printed as warnings, and ``strict=True`` turns them into exit ``3``.
 
-    Returns ``manifest["exit_code"]`` on success (``3`` under ``strict`` as above), or ``1`` if
-    verification fails.
+    Returns ``manifest["exit_code"]`` on success (``3`` under ``strict`` as above, ``2`` when the
+    manifest records a ``post_run_error``), or ``1`` if verification fails.
     """
     loaded_receipt: dict[str, Any] | None = None
     if receipt_path is not None:
