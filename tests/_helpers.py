@@ -93,8 +93,8 @@ def as_lock_match(matches: bool | None = True):
     """Patch ``reprojob.run.environment`` to force ``matches_lock`` to ``matches``."""
     real = run_mod.environment
 
-    def fake(root: Path, python: str, lock_config: Any = None) -> dict[str, Any]:
-        return {**real(root, python, lock_config), "matches_lock": matches}
+    def fake(root: Path, python: str, lock_config: Any = None, **kwargs: Any) -> dict[str, Any]:
+        return {**real(root, python, lock_config, **kwargs), "matches_lock": matches}
 
     return mock.patch.object(run_mod, "environment", fake)
 
