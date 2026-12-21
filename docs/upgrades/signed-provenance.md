@@ -50,7 +50,7 @@ exit code: 0 -> 0; time 41.2 s -> 39.8 s
 
 ## How the code works today
 
-- `reprojob/run.py`: the end of `run_job` (search for `manifest.update(`) builds the manifest: `results`
+- `reprojob/run.py`: the end of `run()` (search for `manifest.update(`) builds the manifest: `results`
   (path, sha256, bytes, status), `inputs` (`digests`, `sha256_of_listing`), `environment` (from
   `environment()`), `stdout_sha256`, `stderr_sha256`, `exit_code`, `expected_sha256`, `git_commit` and more.
   It writes `manifest.json` with sorted keys.
