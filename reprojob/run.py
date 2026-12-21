@@ -425,12 +425,15 @@ def load_job(
     return parse_job_bytes(name, path.read_bytes(), source=path, config=config)
 
 
-def snapshot(tree: Path, *, skip_paths: Collection[str] = ()) -> dict[str, str]:
+def snapshot(
+    tree: Path, *, skip_paths: Collection[str] = (), directories: set[str] | None = None
+) -> dict[str, str]:
     """Return a mapping of relative POSIX paths under ``tree`` to what each one holds.
 
     A regular file maps to the SHA-256 digest of its bytes. A symlink, to a file or a
     directory, maps to ``"symlink:<target>"`` and is never followed, so a link that a job
-    leaves behind is recorded instead of being skipped.
+    leaves behind is recorded instead of being skipped. If supplied, directories
+    collects real directory paths separately so empty folders need no file digest.
     """
     skip_set = set(skip_paths)
     out: dict[str, str] = {}
@@ -447,6 +450,8 @@ def snapshot(tree: Path, *, skip_paths: Collection[str] = ()) -> dict[str, str]:
             if dp.is_symlink():
                 out[rel_d] = SYMLINK_PREFIX + os.readlink(dp)
                 continue
+            if directories is not None:
+                directories.add(rel_d)
             kept_dirs.append(d)
         dirnames[:] = kept_dirs
         for fn in sorted(filenames):
@@ -1336,7 +1341,8 @@ def run(
 
     work = out / "work"
     copy_inputs(root, spec["paths"], work)
-    before = snapshot(work)
+    before_dirs: set[str] = set()
+    before = snapshot(work, directories=before_dirs)
     before_exec = _executable_files(work, before)
     effective_data_mode = data_mode or spec.get("data_mode") or cfg.data.mode
     data_guard = contextlib.ExitStack()
@@ -1408,7 +1414,8 @@ def run(
     exact_ok = True
     try:
         mounted_paths = {f"{data_dir}/{branch}" for branch in spec["data_branches"]}
-        after = snapshot(work, skip_paths=mounted_paths)
+        after_dirs: set[str] = set()
+        after = snapshot(work, skip_paths=mounted_paths, directories=after_dirs)
         after_exec = _executable_files(work, after)
         excluded = 0
         for rel, digest in sorted(after.items()):
@@ -1439,7 +1446,14 @@ def run(
                     "status": "changed" if rel in before else "new",
                 }
             )
-        removed = sorted(set(before) - set(after))
+        removed = sorted((set(before) | before_dirs) - after.keys() - after_dirs)
+        # Mounting creates parent directories that are not job outputs.
+        mount_parents = {p.as_posix() for path in mounted_paths for p in Path(path).parents}
+        result_dirs = sorted(
+            rel
+            for rel in after_dirs - before_dirs - mount_parents
+            if not any(fnmatch.fnmatch(rel, g) for g in spec["results_exclude"])
+        )
         env_info = environment(
             root, job_interpreter(spec["command"]), lock_cfg, env=env, cwd=work_cwd
         )
@@ -1468,6 +1482,7 @@ def run(
                 "environment": env_info,
                 "inputs": {
                     "files": len(before),
+                    "directories": sorted(before_dirs),
                     "sha256_of_listing": hashlib.sha256(
                         json.dumps(before, sort_keys=True).encode()
                     ).hexdigest(),
@@ -1475,6 +1490,7 @@ def run(
                 },
                 "results": results,
                 "result_symlinks": result_symlinks,
+                "result_directories": result_dirs,
                 "results_excluded": excluded,
                 "stdout_matches_expected": stdout_ok,
                 "expected_sha256": sums,

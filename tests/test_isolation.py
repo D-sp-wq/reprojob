@@ -152,6 +152,28 @@ class SnapshotTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._td.cleanup()
 
+    def test_manifest_records_created_and_removed_empty_directories(self) -> None:
+        script = (
+            "from pathlib import Path\n"
+            "Path('old').rmdir()\n"
+            "Path('new/child').mkdir(parents=True)\n"
+            "Path('__pycache__').mkdir(exist_ok=True)\n"
+            "Path('chunks/hidden').mkdir(parents=True)\n"
+        )
+        spec = toy_job(command=["{python}", "-c", script])
+        spec.pop("expect_stdout")
+        root = make_repo(self.tmp, {"toy": spec})
+        (root / "toy/sub/old").mkdir()
+        out = self.tmp / "out"
+        self.assertEqual(run_quiet("toy", root, out), 0)
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("toy/sub/old", manifest["removed_inputs"])
+        self.assertEqual(
+            manifest["result_directories"], ["toy/sub/chunks", "toy/sub/new", "toy/sub/new/child"]
+        )
+        self.assertEqual(manifest["results"], [])
+        self.assertNotIn("toy/sub/old", manifest["inputs"]["digests"])
+
     @unittest.skipIf(os.name == "nt", "symlinks and execute bits")
     def test_symlinks_are_recorded_not_followed_and_mode_changes_count(self) -> None:
         outside = self.tmp / "outside.txt"
