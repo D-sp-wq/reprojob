@@ -382,7 +382,9 @@ def parse_job_bytes(
 
     if "lock" in spec:
         try:
-            lock_cfg = lock_config_from_dict(spec["lock"])
+            # Merge with the project's lock settings: a job that overrides only
+            # `packages` is valid when the project already names a lock file.
+            lock_cfg = lock_config_from_dict(spec["lock"], base=cfg.lock)
         except ConfigError as exc:
             raise JobError(f"{source}: {exc}") from exc
         if lock_cfg.file is not None:
