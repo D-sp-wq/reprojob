@@ -23,7 +23,8 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -349,6 +350,31 @@ def hf_token(
     return fallback, "HF_TOKEN"
 
 
+def hf_import_error(exc: ImportError) -> str:
+    """Describe an ``ImportError`` from the optional ``huggingface_hub`` package as an install problem."""
+    missing = f"missing module {exc.name!r}" if exc.name else type(exc).__name__
+    return f'the huggingface_hub package could not be imported ({missing}); run: pip install "reprojob[hf]"'
+
+
+@contextmanager
+def _sdk_call(
+    provider: str,
+    operation: str,
+    import_error: Callable[[ImportError], str] | None = None,
+) -> Iterator[None]:
+    """Translate SDK exceptions without printing potentially sensitive response bodies."""
+    try:
+        yield
+    except PublishError:
+        raise
+    except ImportError as exc:
+        if import_error is not None:
+            raise PublishError(import_error(exc)) from None
+        raise PublishError(f"{provider} {operation} failed ({type(exc).__name__})") from None
+    except Exception as exc:
+        raise PublishError(f"{provider} {operation} failed ({type(exc).__name__})") from None
+
+
 def publish_hf(
     root: Path,
     dataset: str,
@@ -391,16 +417,26 @@ def publish_hf(
                     "no Hugging Face token: neither a Trusted Publisher OIDC token "
                     "nor REPROJOB_HF_TOKEN / HF_TOKEN is available"
                 )
-            from huggingface_hub import HfApi
+            with _sdk_call("Hugging Face", "authentication", hf_import_error):
+                from huggingface_hub import HfApi
 
-            api = HfApi(token=token)
+                api = HfApi(token=token)
 
-        repo_id = (
-            f"{eff_namespace}/{dataset}" if eff_namespace else f"{api.whoami()['name']}/{dataset}"
-        )
+        if eff_namespace:
+            repo_id = f"{eff_namespace}/{dataset}"
+        else:
+            with _sdk_call("Hugging Face", "whoami", hf_import_error):
+                who = api.whoami()
+            username = who.get("name") if isinstance(who, Mapping) else None
+            if not isinstance(username, str) or not username.strip():
+                raise PublishError("Hugging Face did not return an account username")
+            repo_id = f"{username}/{dataset}"
         if how != TRUSTED:
-            api.create_repo(repo_id, repo_type="dataset", private=True, exist_ok=True)
-        if not api.repo_info(repo_id, repo_type="dataset").private:
+            with _sdk_call("Hugging Face", "repo creation", hf_import_error):
+                api.create_repo(repo_id, repo_type="dataset", private=True, exist_ok=True)
+        with _sdk_call("Hugging Face", "repo info", hf_import_error):
+            repo_info = api.repo_info(repo_id, repo_type="dataset")
+        if not getattr(repo_info, "private", False):
             raise PublishError(f"{repo_id} exists and is not private: nothing uploaded")
 
         record = {
@@ -413,19 +449,20 @@ def publish_hf(
         (staging / PUBLISH_RECORD_FILE).write_text(
             json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8"
         )
-        info = api.upload_folder(
-            repo_id=repo_id,
-            repo_type="dataset",
-            folder_path=str(staging),
-            commit_message=f"{ref_label} at {commit[:12]}",
-            commit_description=(
-                f"Mirror of {eff_source or 'dataset'} {ref_label} at {commit}; "
-                f"verified against SHA256SUMS (sha256 {summary['sha256sums_sha256']}) "
-                "before upload."
-            ),
-            ignore_patterns=[".git", ".git/*", ".git/**"],
-            delete_patterns=["*", "**/*"],
-        )
+        with _sdk_call("Hugging Face", "upload", hf_import_error):
+            info = api.upload_folder(
+                repo_id=repo_id,
+                repo_type="dataset",
+                folder_path=str(staging),
+                commit_message=f"{ref_label} at {commit[:12]}",
+                commit_description=(
+                    f"Mirror of {eff_source or 'dataset'} {ref_label} at {commit}; "
+                    f"verified against SHA256SUMS (sha256 {summary['sha256sums_sha256']}) "
+                    "before upload."
+                ),
+                ignore_patterns=[".git", ".git/*", ".git/**"],
+                delete_patterns=["*", "**/*"],
+            )
 
     tag: str | None = None
     if how != TRUSTED:
@@ -452,12 +489,13 @@ def _find_kaggle_dataset(api: Any, ref: str, search: str) -> Any | None:
     seen: set[str] = set()
     page = 1
     while True:
-        try:
-            batch = api.dataset_list(mine=True, search=search, page=page) or []
-        except TypeError:
-            if page > 1:
-                break
-            batch = api.dataset_list(mine=True, search=search) or []
+        with _sdk_call("Kaggle", "dataset list", kaggle_import_error):
+            try:
+                batch = api.dataset_list(mine=True, search=search, page=page) or []
+            except TypeError:
+                if page > 1:
+                    break
+                batch = api.dataset_list(mine=True, search=search) or []
         if not batch:
             break
         added = 0
@@ -556,17 +594,19 @@ def publish_kaggle(
         if api is None:
             if not os.environ.get("KAGGLE_API_TOKEN"):
                 raise PublishError("KAGGLE_API_TOKEN is not set")
-            try:
+            with _sdk_call("Kaggle", "authentication", kaggle_import_error):
                 from kaggle.api.kaggle_api_extended import KaggleApi
-            except ImportError as exc:
-                raise PublishError(kaggle_import_error(exc)) from None
 
-            api = KaggleApi()
-            api.authenticate()
+                api = KaggleApi()
+                api.authenticate()
 
         eff_source = source or cfg.source or os.environ.get("GITHUB_REPOSITORY", "")
         ref_label = branch or dataset
-        user = str(api.config_values["username"])
+        config_values = getattr(api, "config_values", None)
+        username = config_values.get("username") if isinstance(config_values, Mapping) else None
+        if not isinstance(username, str) or not username.strip():
+            raise PublishError("Kaggle did not return an account username")
+        user = username
         ref = f"{user}/{dataset}"
         meta = {
             "title": f"{dataset} (private)",
@@ -584,16 +624,18 @@ def publish_kaggle(
         )
         existing = _find_kaggle_dataset(api, ref, dataset)
         exists = existing is not None
-        if exists and not existing.is_private:
+        if exists and not getattr(existing, "is_private", False):
             raise PublishError(f"{ref} exists on Kaggle and is not private: nothing uploaded")
         if exists:
-            res = api.dataset_create_version(
-                str(folder), notes, quiet=True, convert_to_csv=False, dir_mode="zip"
-            )
+            with _sdk_call("Kaggle", "dataset version upload", kaggle_import_error):
+                res = api.dataset_create_version(
+                    str(folder), notes, quiet=True, convert_to_csv=False, dir_mode="zip"
+                )
         else:
-            res = api.dataset_create_new(
-                str(folder), public=False, quiet=True, convert_to_csv=False, dir_mode="zip"
-            )
+            with _sdk_call("Kaggle", "dataset creation", kaggle_import_error):
+                res = api.dataset_create_new(
+                    str(folder), public=False, quiet=True, convert_to_csv=False, dir_mode="zip"
+                )
     normalized = _validate_kaggle_dataset_response(res, ref)
     return {
         "site": "kaggle",

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -778,6 +779,192 @@ class PublishTests(unittest.TestCase):
             config=TEST_PUB_CONFIG,
         )
         self.assertIsNone(out["remote_version"])
+
+    def _make_minimal_dataset(self, name: str = "minimal-ds") -> Path:
+        ds = Path(self.tmp.name) / name
+        ds.mkdir()
+        payload = b"a,b\n1,2\n"
+        (ds / "data.csv").write_bytes(payload)
+        (ds / "SHA256SUMS").write_text(f"{hashlib.sha256(payload).hexdigest()}  data.csv\n", encoding="utf-8")
+        (ds / "README.md").write_text("readme\n", encoding="utf-8")
+        (ds / "LICENSE").write_text("MIT\n", encoding="utf-8")
+        return ds
+
+    def _run_publish_cli_error(
+        self,
+        argv: list[str],
+        *,
+        env: dict[str, str],
+        modules: dict[str, Any],
+    ) -> str:
+        err = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.dict(sys.modules, modules),
+            mock.patch("sys.stderr", err),
+        ):
+            code = publish.main(argv)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(code, 1)
+        self.assertEqual(len(lines), 1)
+        return lines[0]
+
+    def test_publish_hf_missing_package_reports_install_hint_via_cli(self) -> None:
+        """Missing huggingface_hub produces one ::error:: line with install hint and exit 1."""
+        ds = self._make_minimal_dataset("hf-missing")
+        real_import = __import__
+
+        for missing_name in ("huggingface_hub", "filelock"):
+
+            def fake_import(
+                name: str,
+                *args: object,
+                _missing: str = missing_name,
+                **kwargs: object,
+            ) -> object:
+                if name == "huggingface_hub" or name.startswith("huggingface_hub."):
+                    raise ModuleNotFoundError(f"No module named {_missing!r}", name=_missing)
+                return real_import(name, *args, **kwargs)
+
+            err = io.StringIO()
+            with (
+                self.subTest(missing=missing_name),
+                mock.patch.dict(os.environ, {"HF_TOKEN": "placeholder"}, clear=True),
+                mock.patch.dict(sys.modules),
+                mock.patch("builtins.__import__", side_effect=fake_import),
+                mock.patch("sys.stderr", err),
+            ):
+                sys.modules.pop("huggingface_hub", None)
+                code = publish.main(
+                    ["hf", str(ds), "--dataset", "demo-ds", "--commit", COMMIT, "--namespace", "someone"]
+                )
+            lines = err.getvalue().splitlines()
+            self.assertEqual(code, 1)
+            self.assertEqual(len(lines), 1)
+            self.assertTrue(lines[0].startswith("::error::"))
+            self.assertIn(f"missing module {missing_name!r}", lines[0])
+            self.assertIn('pip install "reprojob[hf]"', lines[0])
+            self.assertNotIn("authentication", lines[0])
+
+    def test_publish_hf_sdk_failures_are_single_line_errors(self) -> None:
+        """HF SDK exceptions report the operation and type without leaking response bodies."""
+        for method, op in (
+            ("whoami", "whoami"),
+            ("create_repo", "repo creation"),
+            ("repo_info", "repo info"),
+            ("upload_folder", "upload"),
+        ):
+            api = FakeHf()
+            with (
+                self.subTest(method=method),
+                mock.patch.object(api, method, side_effect=RuntimeError("secret token\nsecond line")),
+                self.assertRaises(publish.PublishError) as cm,
+            ):
+                publish.publish_hf(self.root, "demo-sample-a", COMMIT, api=api, config=TEST_PUB_CONFIG)
+            msg = str(cm.exception)
+            self.assertEqual(len(msg.splitlines()), 1)
+            self.assertIn(f"Hugging Face {op} failed (RuntimeError)", msg)
+            self.assertNotIn("secret token", msg)
+
+        for who in ({}, {"name": "   "}, None):
+            api = FakeHf()
+            with (
+                self.subTest(who=who),
+                mock.patch.object(api, "whoami", return_value=who),
+                self.assertRaisesRegex(publish.PublishError, "account username"),
+            ):
+                publish.publish_hf(self.root, "demo-sample-a", COMMIT, api=api, config=TEST_PUB_CONFIG)
+
+        ds = self._make_minimal_dataset("hf-cli-sdk")
+        argv = ["hf", str(ds), "--dataset", "demo-ds", "--commit", COMMIT, "--namespace", "someone"]
+        fake_hf_auth = SimpleNamespace(HfApi=mock.Mock(side_effect=RuntimeError("secret body\nsecond line")))
+        self.assertEqual(
+            self._run_publish_cli_error(
+                argv, env={"HF_TOKEN": "placeholder"}, modules={"huggingface_hub": fake_hf_auth}
+            ),
+            "::error::Hugging Face authentication failed (RuntimeError)",
+        )
+
+        failing_api = FakeHf()
+        failing_api.upload_folder = mock.Mock(side_effect=OSError("secret upload body\nline 2"))
+        fake_hf_mod = SimpleNamespace(HfApi=mock.Mock(return_value=failing_api))
+        self.assertEqual(
+            self._run_publish_cli_error(
+                argv, env={"HF_TOKEN": "placeholder"}, modules={"huggingface_hub": fake_hf_mod}
+            ),
+            "::error::Hugging Face upload failed (OSError)",
+        )
+
+    def test_publish_kaggle_sdk_failures_are_single_line_errors(self) -> None:
+        """Kaggle SDK exceptions report the operation and type without leaking response bodies."""
+        cases = [
+            (False, "dataset_list", "dataset list"),
+            (False, "dataset_create_new", "dataset creation"),
+            (True, "dataset_create_version", "dataset version upload"),
+        ]
+        for exists, method, op in cases:
+            api = FakeKaggleDs(exists=exists)
+            with (
+                self.subTest(method=method),
+                mock.patch.object(api, method, side_effect=RuntimeError("secret body\nsecond line")),
+                self.assertRaises(publish.PublishError) as cm,
+            ):
+                publish.publish_kaggle(self.root, "demo-sample-a", COMMIT, api=api, config=TEST_PUB_CONFIG)
+            msg = str(cm.exception)
+            self.assertEqual(len(msg.splitlines()), 1)
+            self.assertIn(f"Kaggle {op} failed (RuntimeError)", msg)
+            self.assertNotIn("secret body", msg)
+
+        # Fallback dataset_list without `page` also translates failures cleanly
+        def old_dataset_list(mine: bool = False, search: str | None = None) -> list[Any]:
+            raise ValueError("secret fallback body")
+
+        api_old = FakeKaggleDs(exists=False)
+        with (
+            mock.patch.object(api_old, "dataset_list", side_effect=old_dataset_list),
+            self.assertRaises(publish.PublishError) as cm_old,
+        ):
+            publish.publish_kaggle(self.root, "demo-sample-a", COMMIT, api=api_old, config=TEST_PUB_CONFIG)
+        self.assertEqual(str(cm_old.exception), "Kaggle dataset list failed (ValueError)")
+
+        # Missing or blank username raises PublishError instead of KeyError
+        for cfg_vals in ({}, {"username": "  "}):
+            api_user = FakeKaggleDs(exists=False)
+            api_user.config_values = cfg_vals
+            with (
+                self.subTest(config_values=cfg_vals),
+                self.assertRaisesRegex(publish.PublishError, "account username"),
+            ):
+                publish.publish_kaggle(
+                    self.root, "demo-sample-a", COMMIT, api=api_user, config=TEST_PUB_CONFIG
+                )
+
+        ds = self._make_minimal_dataset("kaggle-cli-sdk")
+        bad_auth_client = SimpleNamespace(
+            authenticate=mock.Mock(side_effect=RuntimeError("secret auth\nline 2"))
+        )
+        bad_create_client = FakeKaggleDs(exists=False)
+        bad_create_client.authenticate = mock.Mock()
+        bad_create_client.dataset_create_new = mock.Mock(side_effect=OSError("secret create\nline 2"))
+        for client, expected in (
+            (bad_auth_client, "::error::Kaggle authentication failed (RuntimeError)"),
+            (bad_create_client, "::error::Kaggle dataset creation failed (OSError)"),
+        ):
+            fake_kg_ext = SimpleNamespace(KaggleApi=mock.Mock(return_value=client))
+            fake_kg_mods = {
+                "kaggle": SimpleNamespace(api=SimpleNamespace(kaggle_api_extended=fake_kg_ext)),
+                "kaggle.api": SimpleNamespace(kaggle_api_extended=fake_kg_ext),
+                "kaggle.api.kaggle_api_extended": fake_kg_ext,
+            }
+            with self.subTest(expected=expected):
+                self.assertEqual(
+                    self._run_publish_cli_error(
+                        ["kaggle", str(ds), "--dataset", "demo-ds", "--commit", COMMIT],
+                        env={"KAGGLE_API_TOKEN": "placeholder"},
+                        modules=fake_kg_mods,
+                    ),
+                    expected,
+                )
 
     def test_publish_kaggle_reports_an_unimportable_kaggle_package(self) -> None:
         """publish kaggle names the missing module instead of ending in a traceback."""
