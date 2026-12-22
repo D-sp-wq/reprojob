@@ -1181,7 +1181,10 @@ def data_lock(data_root: Path, *, shared: bool) -> Iterator[None]:
         if os.name == "nt":  # pragma: no cover - Windows
             import msvcrt
 
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            except OSError as exc:
+                raise JobError(f"cannot acquire {path}: another reprojob fetch may hold the lock") from exc
         else:
             import fcntl
 

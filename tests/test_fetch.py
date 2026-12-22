@@ -27,6 +27,20 @@ class FetchDataTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_windows_lock_failure_reports_lock_path(self) -> None:
+        msvcrt = mock.Mock()
+        msvcrt.locking.side_effect = OSError("lock busy")
+        with (
+            mock.patch.dict(sys.modules, {"msvcrt": msvcrt}),
+            mock.patch.object(run_mod.os, "name", "nt"),
+            self.assertRaises(run_mod.JobError) as caught,
+            run_mod.data_lock(self.tmp, shared=False),
+        ):
+            self.fail("entered the locked section")
+        self.assertIn(str(self.tmp / ".reprojob-fetch.lock"), str(caught.exception))
+        self.assertIn("another", str(caught.exception))
+        self.assertIsInstance(caught.exception.__cause__, OSError)
+
     def test_fetch_requires_tarfile_data_filter(self) -> None:
         """Reject runtimes without a data filter before starting the archive process."""
         dst = self.tmp / "data" / "sample"
