@@ -1,6 +1,11 @@
 # reprojob
 
-Run named, declarative compute jobs reproducibly — locally, on a GitHub Actions runner, or offloaded asynchronously to a free private Kaggle kernel (Kaggle's API name for a runnable Notebook/script) — with zero runtime dependencies outside the Python standard library.
+[![PyPI](https://img.shields.io/pypi/v/reprojob)](https://pypi.org/project/reprojob/)
+[![Python](https://img.shields.io/pypi/pyversions/reprojob)](https://pypi.org/project/reprojob/)
+[![CI](https://github.com/javadzareei/reprojob/actions/workflows/ci.yml/badge.svg)](https://github.com/javadzareei/reprojob/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/javadzareei/reprojob/blob/main/LICENSE)
+
+Run a job, get a manifest that proves what ran: hashes of inputs, outputs and environment. Jobs run locally, on a GitHub Actions runner, or offloaded to a free private Kaggle kernel, with no runtime dependencies outside the Python standard library.
 
 ## Why reprojob?
 
@@ -23,9 +28,9 @@ Use Kaggle offload for machine-learning and data-science workloads that comply w
 
 ## Requirements
 
-- **Python 3.11 or newer** (standard library only at runtime — zero third-party runtime dependencies).
+- **Python 3.11.4 or newer** (standard library only at runtime — zero third-party runtime dependencies).
 - **`git` on `PATH`** (required for `reprojob fetch` and `reprojob kaggle build|submit`; used by `reprojob run` to record `git_commit` and `inputs_dirty`, falling back to `null` if unavailable).
-- **Operating systems**: tested in CI on Linux (Ubuntu). macOS and Windows are supported via Python's `pathlib` and `shutil`, with two platform notes:
+- **Operating systems**: tested in CI on Linux (Ubuntu) and macOS. Windows is meant to work through Python's `pathlib` and `shutil`, but it is not tested in CI yet. Two platform notes:
   - `cpu_model` and `mem_total_mb` in `manifest.json` read Linux `/proc` files and are recorded as `null` on macOS/Windows.
   - On Windows, if creating a directory symlink fails without Developer Mode or elevated privileges, `mount_data()` automatically falls back to hard-linking (or copying across devices); you can also pass `--data-mode copy`.
 - **Optional extras** (only needed for remote API commands):
@@ -116,7 +121,7 @@ Run `reprojob --version` to print the installed version, or `reprojob <subcomman
 
 ## Configuration, Lockfile Format, and Limits
 
-When `--config` is not passed, `reprojob` loads configuration in order: `BUNDLE_INFO.json` (inside an extracted Kaggle bundle) -> `REPROJOB_CONFIG` -> `<root>/reprojob.toml` -> `<root>/reprojob.json` -> `[tool.reprojob]` in `<root>/pyproject.toml` -> built-in defaults.
+When `--config` is not passed, `reprojob` loads configuration in order: `BUNDLE_INFO.json` (inside an extracted Kaggle bundle) -> `REPROJOB_CONFIG` -> `<root>/reprojob.toml` -> `<root>/reprojob.json` -> `[tool.reprojob]` in `<root>/pyproject.toml` -> built-in defaults. Files that reprojob finds by itself (`BUNDLE_INFO.json`, `reprojob.toml`, `reprojob.json`) must not be symlinks, and a symlinked `pyproject.toml` is skipped; a file passed with `--config` or `REPROJOB_CONFIG` may be a symlink.
 
 See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 
@@ -150,6 +155,7 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 - **`workdir`**: must name a safe relative **directory** inside one of `paths` (not a regular file) and **cannot** be `.` (because `safe_relpath` rejects `.`). If a tool expects to run at the repository root, set `workdir` to a subfolder inside `paths` and change directory to `..`, as shown in [`examples/jobs/unit-tests.json`](examples/jobs/unit-tests.json).
 - **`results_exclude`**: uses Python's `fnmatch.fnmatch` against relative POSIX output paths (so `*` matches across `/` path separators and case sensitivity follows the host OS). Any path declared in `expect_sha256` cannot also match a pattern in `results_exclude` (conflicting specs are rejected with exit `2`).
 - **Kaggle kernel slug and title**: `<slug_prefix>-<job>` (and the generated kernel title) must be `5` to `50` characters.
+- **Job output**: `reprojob run` keeps at most 256 MiB of each of `stdout.txt` and `stderr.txt`. The rest is dropped, `manifest.json` records `output_truncated: true`, and `expect_stdout` counts as a mismatch. If a log cannot be written, for example on a full disk, the job still runs to its own end; `post_run_error` in the manifest gives the reason and `reprojob run` exits `2`.
 - **Kaggle bundle size**: capped at `kaggle.max_bundle_bytes` (default `4_000_000` bytes).
 - **Dataset commit**: `reprojob publish hf|kaggle --commit` requires a full 40-character lower-case hex Git SHA.
 
@@ -176,7 +182,7 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 - **Hugging Face OIDC Trusted Publishers (recommended on GitHub Actions)**:
   1. Create the **private** dataset repository on Hugging Face first (OIDC Trusted Publisher tokens are repo-scoped, so `reprojob publish hf` skips `create_repo` and `create_tag` under OIDC auth).
   2. In that dataset's **Settings -> Trusted Publishers**, register your GitHub repository and workflow filename (e.g. `datapub.yml`).
-  3. Grant `permissions: id-token: write` in the workflow job (see [`examples/workflows/datapub.yml`](examples/workflows/datapub.yml)) and set `[publish].hf_namespace` or `REPROJOB_HF_NAMESPACE`.
+  3. Grant `permissions: id-token: write` in the workflow job (see [`examples/workflows/datapub.yml`](examples/workflows/datapub.yml)) and set `[publish].hf_namespace` or `REPROJOB_HF_NAMESPACE`. Without a namespace, `publish hf` warns and uses the token from the environment instead.
   4. If OIDC exchange fails or you run locally, `reprojob` falls back to `REPROJOB_HF_TOKEN` or `HF_TOKEN` (which can also create missing private repos and tags).
 
 ## Exit Codes
@@ -185,22 +191,22 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 |---|---|
 | `0` | Success (all enforced checks passed) |
 | `1` | Verification failure (`kaggle verify`, `publish verify`) or Kaggle/publish runtime error |
-| `2` | Invalid CLI usage, bad job spec or config, missing configured lockfile, symlinked/unsafe inputs, non-empty `--out` directory, or Git error |
+| `2` | Invalid CLI usage, bad job spec or config, missing configured lockfile, symlinked/unsafe inputs, non-empty `--out` directory, or Git error; also a run that failed after the job ended (`post_run_error` in `manifest.json`, which `kaggle collect/verify` report the same way) |
 | `3` | Job exited `0`, but `expect_stdout` or `expect_sha256` differed under a matching lock (`exact_checks_enforced: true`); with `kaggle collect/verify --strict`, also when the kernel did not match the lock or exact checks differed without being enforced |
 | `75` | Kaggle kernel is still queued or running (`EX_TEMPFAIL` — run `reprojob kaggle collect` again later) |
 | `124` | Job exceeded `timeout_minutes` (kills the job's process group on POSIX) |
-| *other* | The compute job's own non-zero exit code (or `126`/`127` if `command[0]` cannot be executed) |
+| *other* | The compute job's own non-zero exit code (or `126`/`127` if `command[0]` cannot be executed); a job killed by signal N exits `128 + N` (for example `137` for `SIGKILL`) and `manifest.json` records N in `signal` |
 
 ## Security Notes
 
 - **Not a sandbox or container**: `reprojob run` isolates only the working directory (`<out>/work`). The job runs as your current OS user with your environment, network, and filesystem permissions.
 - **Never put secrets in job `env`**: `reprojob run` writes `job_spec` (including its `env` map) verbatim into `manifest.json`. Pass credentials via process environment variables or CI secrets, never in `<job>.json`.
-- **A job inherits only an allow-list of variables**: `PATH`, `HOME`, user and shell names, locale (`LANG`, `LC_*`, `TZ`), temp directories, Python settings (`PYTHONPATH`, `PYTHONHASHSEED`, `VIRTUAL_ENV`, ...), CA bundle paths, thread counts (`OMP_NUM_THREADS`, ...), `CUDA_VISIBLE_DEVICES` and Windows system variables. Anything else, such as `GH_TOKEN`, `KAGGLE_API_TOKEN`, `HF_TOKEN` or proxy settings, reaches the job only if its `pass_env` list names it (for example `"pass_env": ["MY_API_TOKEN"]`). `pass_env` holds names only, so the values never appear in `manifest.json`.
-- **Git config**: reprojob's own Git commands ignore system and global Git config and never run a configured file system monitor or the `ext::` transport. Private data branches are fetched with `REPROJOB_GIT_TOKEN` or `GH_TOKEN`; set `REPROJOB_GIT_CONFIG=inherit` if you rely on a credential helper or `safe.directory` in your global config.
+- **A job inherits only an allow-list of variables**: `PATH`, `HOME`, user and shell names, locale (`LANG`, `LC_*`, `TZ`), temp directories, Python settings (`PYTHONPATH`, `PYTHONHASHSEED`, `VIRTUAL_ENV`, ...), CA bundle paths, thread counts (`OMP_NUM_THREADS`, ...), `CUDA_VISIBLE_DEVICES` and Windows system variables. Anything else, such as `GH_TOKEN`, `KAGGLE_API_TOKEN`, `HF_TOKEN` or proxy and package-index settings (`HTTPS_PROXY`, `NO_PROXY`, `PIP_INDEX_URL`, ...), reaches the job only if its `pass_env` list names it (for example `"pass_env": ["MY_API_TOKEN"]`). Proxy and index URLs are left out on purpose because they can hold a password. `pass_env` holds names only, so the values never appear in `manifest.json`.
+- **Git config**: reprojob's own Git commands ignore system and global Git config, and config passed in through `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` or `GIT_CONFIG_PARAMETERS`, and never run a configured file system monitor or the `ext::` transport. Private data branches are fetched with `REPROJOB_GIT_TOKEN` or `GH_TOKEN`; set `REPROJOB_GIT_CONFIG=inherit` if you rely on a credential helper or `safe.directory` in your global config.
 - **Symlinks in outputs**: a symlink the job leaves in `work/` is listed under `result_symlinks` in `manifest.json` with its target, and is never followed or copied into `results/`.
 - **Symlink rejection**: `reprojob run` rejects symlinks in declared input `paths` (and `mount_data` rejects symlinks escaping the fetched data tree), `reprojob kaggle bundle` rejects committed symlinks (`120000`), and `reprojob kaggle verify` / `reprojob publish verify` reject symlinks before resolving paths.
-- **Data-branch mounts and content inventories**: `reprojob fetch` archives the resolved commit SHA and writes a SHA-256 content inventory; `reprojob run` verifies mounted data against that inventory before mounting and re-verifies shared sources after execution. Default `symlink` (and `hardlink`) mounts still share OS permissions (`chmod 0o444` is planned for 0.3.0), so pass `--data-mode copy` (or set `data_mode = "copy"`) when a job might write into data paths.
-- **Kaggle result isolation and receipt binding**: `reprojob kaggle collect` requires a fresh empty `--out` directory, downloads into a clean staging directory, refuses empty downloads or unlisted files under `results/`, reconciles `kaggle_bootstrap.json` with `manifest.json`, and checks the submission ID against the receipt. Where the Kaggle SDK supports versioned kernel refs, collection requests the version recorded in the receipt. Use the receipt to identify a specific execution. `--expect-bundle` alone does not identify an execution, and `--allow-unbound` enables inspection without either check.
+- **Data-branch mounts and content inventories**: `reprojob fetch` archives the resolved commit SHA and writes a SHA-256 content inventory; `reprojob run` verifies mounted data against that inventory before mounting and re-verifies shared sources after execution. `reprojob fetch` clears the write bits on fetched files, so a job that tries to write through a `symlink` or `hardlink` mount gets a permission error. A job running as root ignores these bits, so pass `--data-mode copy` (or set `data_mode = "copy"`) when such a job might write into data paths. When a data branch carries a top-level `SHA256SUMS`, `fetch` refuses it unless every listed file matches. On POSIX a run holds a shared lock on the data directory, so a `fetch` started during a run waits for it; Windows has no shared locks, so avoid fetching while a job runs there.
+- **Kaggle result isolation and receipt binding**: `reprojob kaggle collect` requires a fresh empty `--out` directory, downloads into a clean staging directory, refuses empty downloads or unlisted files under `results/`, reconciles `kaggle_bootstrap.json` with `manifest.json`, and checks the submission ID against the receipt. Where the Kaggle SDK supports versioned kernel refs, collection requests the version recorded in the receipt. Otherwise `collect` says so and downloads the latest version, which must still match the receipt. Use the receipt to identify a specific execution. `--expect-bundle` alone does not identify an execution, and `--allow-unbound` enables inspection without either check. Past that binding, `collect` trusts what the kernel wrote: it checks that the files match the kernel's own `manifest.json`, not that the job computed them honestly. Kaggle attaches the current version of each `kaggle.dataset_sources` dataset when the kernel runs, and its API does not report which version, so reprojob records dataset sources by name only.
 - **OIDC redirect guard**: `reprojob publish hf` requires `https://` URLs and refuses HTTP redirects on credentialed OIDC token exchange calls.
 - See [SECURITY.md](SECURITY.md) for private vulnerability reporting and [docs/DESIGN.md](docs/DESIGN.md) for path safety, symlink rejection, SHA-256 verification, and private-only dataset guards.
 
@@ -227,6 +233,19 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 - [Security policy](SECURITY.md)
 - [Roadmap and good first issues](ROADMAP.md)
 - [Example specs, dataset, and GitHub Actions templates](examples/)
+
+## Contributing
+
+New here? Pick an issue nobody is working on yet:
+
+- [Good first issues nobody has opened a pull request for yet](https://github.com/javadzareei/reprojob/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20-linked%3Apr).
+  Each one names the code to change and how to check the result.
+- [Help wanted](https://github.com/javadzareei/reprojob/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22%20-linked%3Apr): larger tasks. Please comment with your plan before
+  you start.
+
+Comment on the issue before you start so two people don't work on the same change. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for setup and checks, and report security problems as described in
+[SECURITY.md](SECURITY.md), not in a public issue. Every merged pull request is credited to its author in the GitHub release notes.
 
 ## AI use
 

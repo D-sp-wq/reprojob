@@ -125,6 +125,51 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(config.ConfigError):
                 config.config_from_dict(raw)
 
+    @unittest.skipIf(os.name == "nt", "symlinks need extra rights on Windows")
+    def test_found_config_files_are_not_read_through_symlinks(self) -> None:
+        """Config that reprojob finds by itself must not be a symlink; --config may be one."""
+        target = self.root / "elsewhere.toml"
+        target.write_text('jobs_dir = "linked"\n', encoding="utf-8")
+        for fname in ("reprojob.toml", "reprojob.json", "BUNDLE_INFO.json"):
+            with self.subTest(fname=fname):
+                sub = self.root / fname.replace(".", "_")
+                sub.mkdir()
+                (sub / fname).symlink_to(target)
+                with self.assertRaisesRegex(config.ConfigError, "is a symlink"):
+                    config.load_config(sub)
+
+        # A linked pyproject.toml is skipped rather than read.
+        sub = self.root / "pyproject_link"
+        sub.mkdir()
+        (sub / "pyproject.toml").symlink_to(target)
+        self.assertEqual(config.load_config(sub).jobs_dir, "jobs")
+
+        # A file the caller names explicitly may still be a symlink.
+        explicit = self.root / "explicit.toml"
+        explicit.symlink_to(target)
+        self.assertEqual(config.load_config(self.root, explicit).jobs_dir, "linked")
+
+    @unittest.skipIf(not hasattr(os, "O_NOFOLLOW"), "needs O_NOFOLLOW")
+    def test_config_swapped_for_a_symlink_after_the_check_is_refused(self) -> None:
+        """A file replaced by a symlink between the check and the open is not followed."""
+        target = self.root / "elsewhere.toml"
+        target.write_text('jobs_dir = "linked"\n', encoding="utf-8")
+        found = self.root / "reprojob.toml"
+        found.write_text('jobs_dir = "own"\n', encoding="utf-8")
+        real_open = os.open
+
+        def swap_then_open(path, flags, *args):  # type: ignore[no-untyped-def]
+            if Path(path) == found:
+                found.unlink()
+                found.symlink_to(target)
+            return real_open(path, flags, *args)
+
+        with (
+            mock.patch.object(config.os, "open", side_effect=swap_then_open),
+            self.assertRaises(config.ConfigError),
+        ):
+            config.load_config(self.root)
+
     def test_invalid_utf8_config_files_raise_config_error(self) -> None:
         """Invalid UTF-8 bytes in config files raise ConfigError, not UnicodeDecodeError."""
         for fname in ("pyproject.toml", "reprojob.toml", "reprojob.json", "BUNDLE_INFO.json"):

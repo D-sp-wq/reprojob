@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -23,6 +24,50 @@ from tests._helpers import FakeKaggle, git, make_repo, toy_job
 
 
 class KaggleJobTest(unittest.TestCase):
+    def test_status_sdk_failure_is_a_single_cli_error(self) -> None:
+        """Report the failed SDK operation without dumping the response body."""
+        client = kaggle_mod.RealKaggle.__new__(kaggle_mod.RealKaggle)
+        client.api = SimpleNamespace(
+            config_values={"username": "demo"},
+            kernels_status=mock.Mock(side_effect=RuntimeError("private details\nsecond line")),
+        )
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            code = kaggle_mod.main(["status", "toy", "--root", str(self.root)], client=client)
+        self.assertEqual(code, 2)
+        self.assertIn("status", err.getvalue())
+        self.assertNotIn("private details", err.getvalue())
+        self.assertEqual(len(err.getvalue().splitlines()), 1)
+
+    def test_unimportable_kaggle_package_is_reported_as_an_install_problem(self) -> None:
+        """A kaggle package that fails to import names the missing module and the install command."""
+        real_import = __import__
+
+        def fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name == "kaggle" or name.startswith("kaggle."):
+                raise ModuleNotFoundError("No module named 'six'", name="six")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {"KAGGLE_API_TOKEN": "test-token"}),
+            mock.patch("builtins.__import__", side_effect=fake_import),
+            self.assertRaises(run_mod.JobError) as caught,
+        ):
+            kaggle_mod.RealKaggle()
+        message = str(caught.exception)
+        self.assertIn("missing module 'six'", message)
+        self.assertIn('pip install "reprojob[kaggle]"', message)
+        self.assertNotIn("authentication", message)
+
+    def test_missing_username_is_a_job_error(self) -> None:
+        client = kaggle_mod.RealKaggle.__new__(kaggle_mod.RealKaggle)
+        for config in ({}, {"username": None}, {"username": "   "}):
+            with self.subTest(config=config):
+                client.api = SimpleNamespace(config_values=config)
+                with self.assertRaisesRegex(run_mod.JobError, "username"):
+                    client.username()
+        client.api = SimpleNamespace(config_values={"username": "demo"})
+        self.assertEqual(client.username(), "demo")
+
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -578,7 +623,12 @@ class KaggleJobTest(unittest.TestCase):
             adapter.status(ref)
         scoped_sdk.kernels_status.assert_called_once_with(ref)
         del scoped_sdk._kernel_version_label
-        self.assertEqual(adapter.collection_ref("someone/reprojob-toy", 2), "someone/reprojob-toy")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(
+                adapter.collection_ref("someone/reprojob-toy", 2), "someone/reprojob-toy"
+            )
+        self.assertIn("cannot ask for version 2", err.getvalue())
 
     def test_collect_refuses_empty_download_reused_dir_and_requires_binding(self) -> None:
         """Refuse empty downloads, reused non-empty dirs, and unbound collect by default."""
@@ -671,6 +721,51 @@ class KaggleJobTest(unittest.TestCase):
             "rogue\n", encoding="utf-8"
         )
         self.assertEqual(kaggle_mod.verify(extra_res), 1)
+
+    def test_a_job_killed_by_a_signal_is_collected_with_its_exit_code(self) -> None:
+        """A signal death on Kaggle is a job failure, not a bootstrap/manifest mismatch."""
+        if os.name != "posix":
+            self.skipTest("POSIX signals only")
+        killed = toy_job(
+            command=["{python}", "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
+        )
+        del killed["expect_stdout"]
+        root = make_repo(self.tmp / "r3", {"toy": killed})
+        fake = FakeKaggle(self.tmp / "r3")
+        self.assertEqual(kaggle_mod.submit("toy", fake, root), 0)
+        got = self.tmp / "r3" / "got"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(kaggle_mod.collect("toy", fake, got, None, root=root), 137)
+        m = json.loads((got / DEFAULT_RESULT_DIR / "manifest.json").read_text(encoding="utf-8"))
+        boot = json.loads((got / "kaggle_bootstrap.json").read_text(encoding="utf-8"))
+        self.assertEqual((m["exit_code"], m["signal"], boot["run_job_exit"]), (137, 9, 137))
+
+    def test_verify_accepts_post_run_error_and_old_negative_exit_codes(self) -> None:
+        """``run`` exits 2 after a post_run_error, and older runners stored ``-N`` for signals."""
+        fake = FakeKaggle(self.tmp)
+        self.assertEqual(kaggle_mod.submit("toy", fake, self.root), 0)
+        good = self.tmp / "good"
+        self.assertEqual(kaggle_mod.collect("toy", fake, good, None, root=self.root), 0)
+
+        def variant(name: str, run_job_exit: int, **manifest_fields: object) -> Path:
+            target = self.tmp / name
+            shutil.copytree(good, target)
+            boot_p = target / "kaggle_bootstrap.json"
+            boot = json.loads(boot_p.read_text(encoding="utf-8"))
+            boot["run_job_exit"] = run_job_exit
+            boot_p.write_text(json.dumps(boot), encoding="utf-8")
+            man_p = target / DEFAULT_RESULT_DIR / "manifest.json"
+            man = json.loads(man_p.read_text(encoding="utf-8"))
+            man.update(manifest_fields)
+            man_p.write_text(json.dumps(man), encoding="utf-8")
+            return target
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            post_err = variant("post-err", 2, post_run_error="recording the results failed: disk full")
+            self.assertEqual(kaggle_mod.verify(post_err), 2)
+            self.assertEqual(kaggle_mod.verify(variant("post-err-bad", 9, post_run_error="x")), 1)
+            self.assertEqual(kaggle_mod.verify(variant("old-signal", 247, exit_code=-9)), 137)
+            self.assertEqual(kaggle_mod.verify(variant("old-signal-bad", 137, exit_code=-9)), 1)
 
 
 if __name__ == "__main__":

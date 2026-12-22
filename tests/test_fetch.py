@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -31,14 +32,25 @@ class FetchDataTest(unittest.TestCase):
         msvcrt.locking.side_effect = OSError("lock busy")
         with (
             mock.patch.dict(sys.modules, {"msvcrt": msvcrt}),
-            mock.patch.object(fetch_mod.os, "name", "nt"),
+            mock.patch.object(run_mod.os, "name", "nt"),
             self.assertRaises(run_mod.JobError) as caught,
-            fetch_mod._fetch_lock(self.tmp),
+            run_mod.data_lock(self.tmp, shared=False),
         ):
             self.fail("entered the locked section")
         self.assertIn(str(self.tmp / ".reprojob-fetch.lock"), str(caught.exception))
         self.assertIn("another", str(caught.exception))
         self.assertIsInstance(caught.exception.__cause__, OSError)
+
+    def test_fetch_requires_tarfile_data_filter(self) -> None:
+        """Reject runtimes without a data filter before starting the archive process."""
+        dst = self.tmp / "data" / "sample"
+        with (
+            mock.patch.object(fetch_mod.tarfile, "data_filter", None, create=True),
+            mock.patch.object(subprocess, "Popen", side_effect=AssertionError("unexpected git archive")),
+            self.assertRaisesRegex(run_mod.JobError, "3.11.4"),
+        ):
+            fetch_mod._extract_archive_atomically(self.tmp, dst.parent, "sample", "a" * 40, dst)
+        self.assertFalse(dst.parent.exists())
 
     def _remote_with_data(self, branch: str = "sample-data") -> tuple[Path, str]:
         remote = self.tmp / f"remote-{branch}"
@@ -89,6 +101,126 @@ class FetchDataTest(unittest.TestCase):
         self.assertEqual(m["data_branches"], {"sample-data": commit})
         self.assertEqual((out / "stdout.txt").read_text(encoding="utf-8").strip(), "1,2")
         self.assertEqual(m["results"], [])
+
+    def test_fetched_files_are_read_only(self) -> None:
+        """Fetched data files lose their write bits so a job cannot change them by accident."""
+        job = toy_job(data_branches=["sample-data"])
+        del job["expect_stdout"]
+        cfg_toml = '[data]\nallowed_branches = ["sample-data"]\n'
+        root = make_repo(self.tmp, {"d": job}, config_toml=cfg_toml)
+        remote, _ = self._remote_with_data("sample-data")
+        git(root, "remote", "add", "origin", str(remote))
+        fetch_mod.fetch("d", root)
+        dst = root / "data-in" / "sample-data"
+        for path in (dst / "data" / "x.csv", dst / ".reprojob-commit"):
+            self.assertEqual(path.stat().st_mode & 0o222, 0, path)
+        # A second fetch can still replace the read-only tree.
+        fetch_mod.fetch("d", root)
+        self.assertEqual((dst / "data" / "x.csv").read_text(encoding="utf-8"), "1,2\n")
+
+    def _remote_with_sums(self, sums: str) -> tuple[Path, Path]:
+        """A project whose sample-data branch carries ``SHA256SUMS`` with the given text."""
+        job = toy_job(data_branches=["sample-data"])
+        del job["expect_stdout"]
+        cfg_toml = '[data]\nallowed_branches = ["sample-data"]\n'
+        root = make_repo(self.tmp, {"d": job}, config_toml=cfg_toml)
+        remote, _ = self._remote_with_data("sample-data")
+        (remote / "SHA256SUMS").write_text(sums, encoding="utf-8")
+        git(remote, "add", "-A")
+        git(remote, "commit", "-q", "-m", "sums")
+        git(root, "remote", "add", "origin", str(remote))
+        return root, remote
+
+    def test_fetch_checks_sha256sums_when_the_branch_has_one(self) -> None:
+        """A data branch with SHA256SUMS is fetched only when every listed file matches."""
+        good = hashlib.sha256(b"1,2\n").hexdigest()
+        root, _ = self._remote_with_sums(f"{good}  ./data/x.csv\n")
+        self.assertIn("sample-data", fetch_mod.fetch("d", root))
+
+    def test_fetch_refuses_data_that_does_not_match_its_sha256sums(self) -> None:
+        """A wrong digest, a missing listed file or a bad line stops the fetch, data untouched."""
+        wrong = "0" * 64
+        good = hashlib.sha256(b"1,2\n").hexdigest()
+        cases = {
+            "differs": f"{wrong}  data/x.csv\n",
+            "missing": f"{good}  data/x.csv\n{good}  data/gone.csv\n",
+            "not '<sha256>": "not a checksum line\n",
+            "bad path": f"{good}  ../x.csv\n",
+        }
+        for i, (needle, sums) in enumerate(cases.items()):
+            with self.subTest(needle):
+                self.tmp = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, self.tmp)
+                root, _ = self._remote_with_sums(sums)
+                with self.assertRaisesRegex(run_mod.JobError, needle):
+                    fetch_mod.fetch("d", root)
+                self.assertFalse((root / "data-in" / "sample-data").exists(), i)
+
+    def _fetched_job(self, job: dict) -> Path:  # type: ignore[type-arg]
+        job.pop("expect_stdout", None)
+        cfg_toml = '[data]\nallowed_branches = ["sample-data"]\n'
+        root = make_repo(self.tmp, {"d": job}, config_toml=cfg_toml)
+        remote, _ = self._remote_with_data("sample-data")
+        git(root, "remote", "add", "origin", str(remote))
+        fetch_mod.fetch("d", root)
+        return root
+
+    def test_changed_data_after_a_run_keeps_the_manifest(self) -> None:
+        """A run whose data no longer matches its inventory still writes manifest.json."""
+        script = (
+            "import os, pathlib\n"
+            'p = pathlib.Path("../../data-in/sample-data/data/x.csv").resolve()\n'
+            "os.chmod(p, 0o644)\n"
+            'p.write_text("changed\\n")\n'
+        )
+        root = self._fetched_job(
+            toy_job(data_branches=["sample-data"], command=["{python}", "-c", script])
+        )
+        out = self.tmp / "out"
+        with self.assertRaisesRegex(run_mod.JobError, "manifest kept"):
+            run_mod.run("d", root, out, data_mode="symlink")
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["exit_code"], 0)
+        self.assertIn("do not match", m["post_run_error"])
+        self.assertFalse((out / "work").exists())
+
+    def test_expect_sha256_can_name_a_file_in_mounted_data(self) -> None:
+        """expect_sha256 checks a file under a data mount, which the snapshot leaves out."""
+        rel = "data-in/sample-data/data/x.csv"
+        digest = hashlib.sha256(b"1,2\n").hexdigest()
+        root = self._fetched_job(
+            toy_job(data_branches=["sample-data"], expect_sha256={rel: digest})
+        )
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("d", root, out), 0)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["expected_sha256"][rel], {"expected": digest, "got": digest, "ok": True})
+
+    @unittest.skipIf(os.name == "nt", "runs take no data lock on Windows")
+    def test_a_run_holds_the_data_lock_so_fetch_waits(self) -> None:
+        """While a job runs, the fetch lock cannot be taken exclusively."""
+        lock_path = self.tmp / "data-root-lock"
+        script = (
+            "import fcntl, os\n"
+            "fd = os.open(os.environ['LOCK_PATH'], os.O_RDWR)\n"
+            "try:\n"
+            "    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "    print('free')\n"
+            "except BlockingIOError:\n"
+            "    print('held')\n"
+        )
+        root = self._fetched_job(
+            toy_job(
+                data_branches=["sample-data"],
+                command=["{python}", "-c", script],
+                env={"LOCK_PATH": str(lock_path)},
+            )
+        )
+        lock_path.unlink(missing_ok=True)
+        os.symlink(root / "data-in" / ".reprojob-fetch.lock", lock_path)
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("d", root, out), 0)
+        self.assertEqual((out / "stdout.txt").read_text(encoding="utf-8").strip(), "held")
 
     def test_fetch_removes_stale_files_on_refetch(self) -> None:
         """Re-fetching a data branch removes deleted and renamed files."""
@@ -193,11 +325,33 @@ class FetchDataTest(unittest.TestCase):
         self.assertEqual(res.returncode, 2)
         self.assertNotIn("Traceback", res.stderr)
 
-    def test_git_env_preserves_existing_git_config(self) -> None:
-        """_git_env appends token config instead of overwriting GIT_CONFIG_*."""
+    def test_git_env_drops_caller_git_config_by_default(self) -> None:
+        """Without REPROJOB_GIT_CONFIG=inherit, caller GIT_CONFIG_* never reaches reprojob's Git."""
         with mock.patch.dict(
             os.environ,
             {
+                "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "core.sshCommand",
+                "GIT_CONFIG_VALUE_0": "false",
+                "GIT_CONFIG_PARAMETERS": "'core.pager'='false'",
+            },
+            clear=False,
+        ):
+            os.environ.pop("REPROJOB_GIT_CONFIG", None)
+            env = fetch_mod._git_env("tok123")
+            plain = run_mod.git_env()
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "http.https://github.com/.extraheader")
+        self.assertNotIn("GIT_CONFIG_PARAMETERS", env)
+        for key in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS"):
+            self.assertNotIn(key, plain)
+
+    def test_git_env_preserves_existing_git_config(self) -> None:
+        """With inherit, _git_env appends token config instead of overwriting GIT_CONFIG_*."""
+        with mock.patch.dict(
+            os.environ,
+            {
+                "REPROJOB_GIT_CONFIG": "inherit",
                 "GIT_CONFIG_COUNT": "1",
                 "GIT_CONFIG_KEY_0": "safe.directory",
                 "GIT_CONFIG_VALUE_0": "*",
@@ -283,6 +437,85 @@ class FetchDataTest(unittest.TestCase):
                     self.assertEqual((dst / "data" / "x.csv").read_text(encoding="utf-8"), "1,2\n")
                     self.assertEqual(inv.read_bytes(), old_inv)
                     run_mod.verify_data_inventory(data_root, branch, old_sha)
+
+    def _fake_git(self, script_body: str, name: str = "case") -> Path:
+        """Install a fake ``git`` first on PATH and return a prepared repo root."""
+        work = self.tmp / name
+        work.mkdir(parents=True, exist_ok=True)
+        root = make_repo(
+            work,
+            {"d": toy_job(data_branches=["b1"])},
+            config_toml='[data]\nallowed_branches = ["b1"]\n',
+        )
+        bin_dir = work / "fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake = bin_dir / "git"
+        fake.write_text("#!/bin/sh\n" + script_body, encoding="utf-8")
+        fake.chmod(0o755)
+        patcher = mock.patch.dict(
+            os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return root
+
+    @unittest.skipIf(os.name == "nt", "fake git shell script is POSIX-only")
+    def test_fetch_error_includes_git_stderr(self) -> None:
+        """A failing git fetch reports git's own stderr, not just the exit code."""
+        root = self._fake_git(
+            'echo "fatal: could not read from remote repository" >&2\nexit 128\n'
+        )
+        with self.assertRaisesRegex(
+            run_mod.JobError, "git fetch failed \\(exit 128\\): fatal: could not read"
+        ):
+            fetch_mod.fetch("d", root)
+
+    @unittest.skipIf(os.name == "nt", "fake git shell script is POSIX-only")
+    def test_fetch_times_out_with_clear_error(self) -> None:
+        """A hung git fetch is killed at the timeout with a clear message."""
+        root = self._fake_git("exec sleep 30\n")
+        with (
+            mock.patch.object(fetch_mod, "GIT_FETCH_TIMEOUT_SECONDS", 0.2),
+            self.assertRaisesRegex(run_mod.JobError, "git fetch timed out after 0.2 seconds"),
+        ):
+            fetch_mod.fetch("d", root)
+
+    @unittest.skipIf(os.name == "nt", "fake git shell script is POSIX-only")
+    def test_rev_parse_error_and_timeout(self) -> None:
+        """rev-parse failures keep git's stderr and rev-parse can time out."""
+        root = self._fake_git(
+            'case "$*" in *rev-parse*) echo "fatal: bad ref" >&2; exit 128;; *) exit 0;; esac\n'
+        )
+        with self.assertRaisesRegex(
+            run_mod.JobError, "git rev-parse failed \\(exit 128\\): fatal: bad ref"
+        ):
+            fetch_mod.fetch("d", root)
+
+        root = self._fake_git(
+            'case "$*" in *rev-parse*) exec sleep 30;; *) exit 0;; esac\n', name="case2"
+        )
+        with (
+            mock.patch.object(fetch_mod, "GIT_REV_PARSE_TIMEOUT_SECONDS", 0.2),
+            self.assertRaisesRegex(
+                run_mod.JobError, "git rev-parse timed out after 0.2 seconds"
+            ),
+        ):
+            fetch_mod.fetch("d", root)
+
+    @unittest.skipIf(os.name == "nt", "fake git shell script is POSIX-only")
+    def test_archive_times_out_with_clear_error(self) -> None:
+        """A hung git archive is killed at the timeout with a clear message."""
+        sha = "a" * 40
+        root = self._fake_git(
+            'case "$*" in *rev-parse*) echo "' + sha + '";; *archive*) exec sleep 30;; *) exit 0;; esac\n'
+        )
+        with (
+            mock.patch.object(fetch_mod, "GIT_ARCHIVE_TIMEOUT_SECONDS", 0.2),
+            self.assertRaisesRegex(
+                run_mod.JobError, "git archive timed out after 0.2 seconds"
+            ),
+        ):
+            fetch_mod.fetch("d", root)
 
 
 if __name__ == "__main__":

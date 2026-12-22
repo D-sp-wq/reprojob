@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 0.2.1 (2026-12-22)
+
+Three fixes to what the manifest says about a run. If a script reads `exit_code`, note the change for jobs killed by a signal.
+
+- A job killed by a signal now exits 128 + N, and the new `signal` field in the manifest records N. Before, the manifest held -N and the command exited with another number. `kaggle collect` and `kaggle verify` accept such runs, and runs with a `post_run_error`, instead of reporting them as inconsistent.
+- `reprojob run` checks lock package versions with the job's own Python and environment (`PYTHONPATH`, user site-packages, venv interpreter), so the manifest records the versions the job actually imported.
+- A job whose output log cannot be written (for example on a full disk) runs to its own end, and the manifest gives the reason in `post_run_error`, instead of hanging until the timeout.
+- The PyPI page links to the repository, issues and changelog.
+- The package version is set in one place, `reprojob/__init__.py`; `pyproject.toml` reads it at build time.
+- CI pins every GitHub Action to a commit, checks out without saved credentials, lints the workflows with zizmor, reports test coverage, and runs the test suite on macOS as well as Linux.
+
+## 0.2.0 (2026-12-18)
+
+- Runs in Git repositories with no commits record `git_commit: null` rather than `HEAD`; Git commit metadata must be a successful full lowercase SHA-1 or SHA-256 object ID.
+- reprojob needs Python 3.11.4 or later, the first version with `tarfile.data_filter`, and a source checkout on an older Python stops before it stages anything or starts `git archive`. No unfiltered extraction path is used.
+- `reprojob fetch` errors include Git's own message, and Git calls time out (300 seconds for `fetch` and `archive`, 60 for `rev-parse`) instead of waiting forever on a hung remote.
+- A multi-line checksum sidecar verifies the row for the named file: exactly one row must match its name and digest. A malformed row, duplicate name, missing target or wrong digest still fails.
+- `publish hf` checks both Trusted Publisher token fields and falls back when the response is malformed. If tagging fails after an upload, the error names the uploaded dataset and the tag. Kaggle SDK failures are reported without printing response bodies.
+- `publish kaggle` reports `remote_version` as `null` when the Kaggle SDK response has no version, instead of the version from before the upload.
+- The `kaggle` extra also installs `six`. kaggle 2.2.5 imports it without listing it as a dependency, and python-dateutil 4 no longer brings it in, so `pip install "reprojob[kaggle]"` in a new environment gave a kaggle package that could not be imported. When the kaggle package cannot be imported, reprojob now says so and names the missing module, instead of `Kaggle authentication failed (ModuleNotFoundError)` (`kaggle` commands) or a traceback (`publish kaggle`). CI now installs both extras in a fresh environment and imports them.
+- `manifest.json` records the job's `PYTHONPATH` and `PYTHONHASHSEED` under `environment.job_python_env` (`null` when not set), since both change what a job imports or how it hashes.
+- `reprojob fetch` clears the write bits on fetched data files, so a job cannot change shared data through a `symlink` or `hardlink` mount by accident (a job running as root still can).
+- Configuration that reprojob finds by itself (`BUNDLE_INFO.json`, `reprojob.toml`, `reprojob.json`) is no longer read through a symlink, and a symlinked `pyproject.toml` is skipped. A file passed with `--config` or `REPROJOB_CONFIG` may still be a symlink.
+- `kaggle collect` says when the installed `kaggle` package cannot ask for the submitted kernel version and the latest version is collected instead.
+- `reprojob fetch` checks a data branch against its top-level `SHA256SUMS`, when it has one: every listed file must be there with the listed SHA-256, or the fetch stops and the old data stays. Files the list does not name are still allowed.
+- `reprojob run` keeps at most 256 MiB of each of the job's `stdout` and `stderr`; the rest is read and dropped. The new `output_truncated` manifest field says when this happened, `stderr.txt` notes it, and `expect_stdout` then counts as a mismatch.
+- An error after the job ends (data that no longer matches its inventory, or a failure while recording results) still writes `manifest.json` with the job's exit code and the new `post_run_error` field, then exits `2` and names the kept manifest.
+- On POSIX, a run holds a shared lock on the data directory while it mounts, runs and re-checks fetched data, so `reprojob fetch` waits instead of replacing data under a running job. Windows has no shared locks, so there only `fetch` takes the lock.
+- `expect_sha256` can name a file inside mounted data (for example `data-in/my-data/input.csv`). Before, such a file was left out of the result snapshot and always counted as a mismatch.
+- The docs say what `kaggle collect` trusts: apart from the bundle and receipt binding, it trusts the manifest the kernel wrote, and Kaggle dataset sources are recorded by name only, not by version.
+- On POSIX, processes a job leaves running in its process group are stopped when the job exits, before the result snapshot, so they cannot change results while they are recorded. `stderr.txt` notes when this happened.
+- `publish hf` warns in GitHub Actions when no Hugging Face namespace is set, because the Trusted Publisher exchange needs one and is skipped without it.
+- DESIGN.md says that `BUNDLE_INFO.json`'s `files_sha256` covers file names only, while `bundle_sha256` covers contents.
+- reprojob's own Git commands also ignore Git config passed in through the environment (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`) unless `REPROJOB_GIT_CONFIG=inherit` is set. The fetch token is still passed this way.
+- Inside an extracted bundle, a `BUNDLE_INFO.json` `git_commit` that is not a full 40-character SHA is now a job error. Before, it was recorded as is and `kaggle verify` later failed with a confusing commit mismatch.
 - `reprojob kaggle collect` and `kaggle verify` warn when the job exited 0 but the kernel did not match the lock, or exact checks differed without being enforced. The new `--strict` option turns these warnings into exit `3`.
 - A lockfile without a `lock.packages` list now checks every pinned package, so `matches_lock` no longer passes on the Python version alone. This can turn `matches_lock` from true to false for existing configs.
 - `lock.packages` without `lock.file` is now a config error (before, the packages were silently not checked).
@@ -10,6 +45,8 @@
 - `[data.refs]` values must be full, safe Git ref names under `refs/`.
 - `git_commit` and `inputs_dirty` come from Git whenever the root is a Git checkout; `BUNDLE_INFO.json` is only used inside an extracted bundle.
 - Symlinks a job leaves in its work tree are listed in the new `result_symlinks` manifest field instead of being skipped, and a file whose execute bit changed counts as a changed result.
+
+Project files: issue forms, a pull request template, a governance document, a current status section in the roadmap, a pinned PyPI publish action, a weekly Dependabot check for GitHub Actions, a Contributing section in the README and a CONTRIBUTORS.md file.
 
 ## 0.1.0 (2026-12-07)
 

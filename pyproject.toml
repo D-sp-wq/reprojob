@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reprojob"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Run named, declarative compute jobs reproducibly locally, in CI, or on Kaggle kernels."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.11.4"
 authors = [{ name = "The reprojob authors" }]
 keywords = ["reproducibility", "compute", "kaggle", "ci", "datasets"]
 classifiers = [
@@ -23,13 +23,23 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/javadzareei/reprojob"
+Repository = "https://github.com/javadzareei/reprojob"
+Issues = "https://github.com/javadzareei/reprojob/issues"
+Changelog = "https://github.com/javadzareei/reprojob/blob/main/CHANGELOG.md"
+
 [project.optional-dependencies]
-kaggle = ["kaggle"]
+# kaggle 2.2.5 imports six without listing it, and python-dateutil 4 no longer installs it.
+kaggle = ["kaggle", "six"]
 hf = ["huggingface_hub"]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "pytest-cov", "ruff"]
 
 [project.scripts]
 reprojob = "reprojob.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "reprojob.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["reprojob*"]

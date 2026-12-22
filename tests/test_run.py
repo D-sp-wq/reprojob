@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.metadata
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -20,7 +22,11 @@ from reprojob import run as run_mod
 from reprojob.config import ConfigError, DataConfig, LockConfig, ReprojobConfig
 from tests._helpers import as_lock_match, git, make_repo, toy_job
 
+# Lock tests pin the reprojob that is installed, so they keep passing after a version bump.
+INSTALLED = importlib.metadata.version("reprojob")
+
 REPO = Path(__file__).resolve().parent.parent
+PRINT_SHADOW_VERSION = "import importlib.metadata as md; print(md.version('shadow-pkg'))"
 _PROC_ROOT = Path("/proc")
 
 
@@ -137,6 +143,47 @@ class RunJobTest(unittest.TestCase):
             self.assertEqual(run_mod.sha256_file(out / "results" / r["path"]), r["sha256"])
         self.assertFalse((out / "work").exists())
 
+    def test_manifest_records_the_jobs_python_path_and_hash_seed(self) -> None:
+        """PYTHONPATH and PYTHONHASHSEED given to the job are recorded; unset ones are None."""
+        root = make_repo(self.tmp, {"toy": toy_job()})
+        env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHASHSEED")}
+        env["PYTHONPATH"] = "/opt/extra-libs"
+        out = self.tmp / "out"
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(run_mod.run("toy", root, out), 0)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            m["environment"]["job_python_env"],
+            {"PYTHONPATH": "/opt/extra-libs", "PYTHONHASHSEED": None},
+        )
+
+    def test_job_output_is_capped(self) -> None:
+        """stdout.txt keeps at most max_log_bytes bytes and the manifest says it was cut."""
+        job = toy_job(command=["{python}", "-c", "print('x' * 1000)"])
+        del job["expect_stdout"]
+        root = make_repo(self.tmp, {"toy": job})
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("toy", root, out, max_log_bytes=10), 0)
+        self.assertEqual((out / "stdout.txt").read_bytes(), b"x" * 10)
+        self.assertIn(b"output cut at 10 bytes", (out / "stderr.txt").read_bytes())
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertTrue(m["output_truncated"])
+        self.assertIsNone(m["post_run_error"])
+
+    def test_an_error_while_recording_results_keeps_the_manifest(self) -> None:
+        """An OSError after the job ends still leaves a manifest with the job's exit code."""
+        root = make_repo(self.tmp, {"toy": toy_job()})
+        out = self.tmp / "out"
+        with (
+            mock.patch.object(run_mod.shutil, "copy2", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(run_mod.JobError, "disk full"),
+        ):
+            run_mod.run("toy", root, out)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["exit_code"], 0)
+        self.assertIn("disk full", m["post_run_error"])
+        self.assertFalse((out / "work").exists())
+
     def test_exit_codes(self) -> None:
         sleeps = toy_job(command=["{python}", "-c", "import time; time.sleep(30)"])
         del sleeps["expect_stdout"]
@@ -164,6 +211,22 @@ class RunJobTest(unittest.TestCase):
                 "timed_out"
             ]
         )
+
+    def test_a_job_killed_by_a_signal_exits_128_plus_the_signal_number(self) -> None:
+        """A signal death is recorded and returned as 128 + N, not as a negative code."""
+        if os.name != "posix":
+            self.skipTest("POSIX signals only")
+        killed = toy_job(
+            command=["{python}", "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"]
+        )
+        del killed["expect_stdout"]
+        root = make_repo(self.tmp, {"killed": killed})
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("killed", root, out), 128 + signal.SIGKILL)
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["exit_code"], 128 + signal.SIGKILL)
+        self.assertEqual(m["signal"], signal.SIGKILL)
+        self.assertFalse(m["timed_out"])
 
     def test_expected_hashes(self) -> None:
         made = "toy/sub/made.txt"
@@ -252,7 +315,7 @@ class ConfigurableLockAndDataMountTest(unittest.TestCase):
                     data_branches=["sample-branch"],
                 ),
             },
-            lock_content="reprojob==0.1.0\n",
+            lock_content=f"reprojob=={INSTALLED}\n",
             lock_relpath="locks/custom.lock",
         )
         env_match = run_mod.environment(
@@ -261,7 +324,7 @@ class ConfigurableLockAndDataMountTest(unittest.TestCase):
             LockConfig(file="locks/custom.lock", python_prefix=py_ver, packages=("reprojob",)),
         )
         self.assertTrue(env_match["matches_lock"])
-        self.assertEqual(env_match["packages"]["reprojob"], "0.1.0")
+        self.assertEqual(env_match["packages"]["reprojob"], INSTALLED)
         self.assertEqual(env_match["lock_python_prefix"], py_ver)
 
         # Job with mismatched python_prefix records mismatch without enforcing
@@ -277,6 +340,61 @@ class ConfigurableLockAndDataMountTest(unittest.TestCase):
         # Per-job allowed_data_branches is honored when config has no allowlist
         spec, _ = run_mod.load_job("job-allowed-data", root / "jobs")
         self.assertEqual(spec["data_branches"], ["sample-branch"])
+
+    def _shadow_dist(self, where: Path, version: str) -> None:
+        """Write a metadata-only ``shadow-pkg`` distribution into ``where``."""
+        dist = where / f"shadow_pkg-{version}.dist-info"
+        dist.mkdir(parents=True)
+        (dist / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: shadow-pkg\nVersion: {version}\n", encoding="utf-8"
+        )
+
+    def test_lock_probe_sees_the_jobs_python_path(self) -> None:
+        """Package versions come from the job's own PYTHONPATH and working directory."""
+        job = toy_job(
+            command=["{python}", "-c", PRINT_SHADOW_VERSION],
+            env={"PYTHONPATH": "vendor"},
+            lock={"file": "locks/requirements.lock", "packages": ["shadow-pkg"]},
+        )
+        del job["expect_stdout"]
+        root = make_repo(self.tmp, {"shadow": job}, lock_content="shadow-pkg==0.0.1\n")
+        self._shadow_dist(root / "toy" / "sub" / "vendor", "0.0.1")
+        git(root, "add", "-A")
+        git(root, "commit", "-q", "-m", "vendored distribution")
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("shadow", root, out), 0)
+        self.assertEqual((out / "stdout.txt").read_text(encoding="utf-8").strip(), "0.0.1")
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["environment"]["packages"], {"shadow-pkg": "0.0.1"})
+        self.assertTrue(m["environment"]["matches_lock"])
+        self.assertTrue(m["exact_checks_enforced"])
+
+    @unittest.skipUnless(os.name == "posix", "uses a shell-script interpreter")
+    def test_lock_probe_uses_the_jobs_python_interpreter(self) -> None:
+        """A job that names its own Python has that interpreter probed, not reprojob's."""
+        vendor = self.tmp / "other-env"
+        self._shadow_dist(vendor, "0.0.1")
+        wrapper = self.tmp / "bin" / "python3"
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            f"#!/bin/sh\nPYTHONPATH={shlex.quote(str(vendor))} exec "
+            f'{shlex.quote(sys.executable)} "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        job = toy_job(
+            command=[str(wrapper), "-c", PRINT_SHADOW_VERSION],
+            lock={"file": "locks/requirements.lock", "packages": ["shadow-pkg"]},
+        )
+        del job["expect_stdout"]
+        root = make_repo(self.tmp, {"other": job}, lock_content="shadow-pkg==0.0.1\n")
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("other", root, out), 0)
+        self.assertEqual((out / "stdout.txt").read_text(encoding="utf-8").strip(), "0.0.1")
+        m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["environment"]["interpreter"], str(wrapper))
+        self.assertEqual(m["environment"]["packages"], {"shadow-pkg": "0.0.1"})
+        self.assertTrue(m["environment"]["matches_lock"])
 
     def test_data_mount_avoids_full_copy_by_default(self) -> None:
         """Default data_mode='symlink' mounts data branches without copying files."""
@@ -534,6 +652,38 @@ class RegressionFixesTest(unittest.TestCase):
                 with contextlib.suppress(OSError):
                     os.kill(gpid, signal.SIGKILL)
 
+    def test_processes_left_running_are_stopped_before_the_snapshot(self) -> None:
+        """A background process the job leaves behind is killed when the job exits."""
+        if os.name != "posix":
+            self.skipTest("POSIX process group kill test")
+        pid_file = self.tmp / "leftover.pid"
+        spawner = (
+            "import subprocess, sys\n"
+            "p = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(2); open(\\'late.txt\\', \\'w\\').write(\\'x\\')'])\n"
+            f"open({str(pid_file)!r}, 'w', encoding='utf-8').write(str(p.pid))\n"
+        )
+        job = toy_job(command=["{python}", "-c", spawner])
+        del job["expect_stdout"]
+        root = make_repo(self.tmp, {"bg": job})
+        out = self.tmp / "out-bg"
+        gpid = 0
+        try:
+            self.assertEqual(run_mod.run("bg", root, out, keep_work=True), 0)
+            gpid = int(pid_file.read_text(encoding="utf-8").strip())
+            deadline = time.monotonic() + 2.0
+            while _pid_is_alive(gpid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(_pid_is_alive(gpid), "leftover process is still running")
+            stderr = next(out.rglob("stderr.txt")).read_text(encoding="utf-8")
+            self.assertIn("stopped processes the job left running", stderr)
+            time.sleep(2.5)
+            self.assertEqual(list(out.rglob("late.txt")), [])
+        finally:
+            if gpid:
+                with contextlib.suppress(OSError):
+                    os.kill(gpid, signal.SIGKILL)
+
     def test_pid_is_alive_handles_zombies_and_fallback(self) -> None:
         """_pid_is_alive treats zombies as dead, running processes as alive, and falls back."""
         if os.name != "posix":
@@ -661,6 +811,14 @@ class RegressionFixesTest(unittest.TestCase):
         self.assertEqual(run_mod.main(["toy", "--root", str(bundle_root), "--out", str(out_bi)]), 0)
         self.assertTrue((out_bi / "manifest.json").is_file())
 
+        # (g) a BUNDLE_INFO.json git_commit that is not a full SHA is a job error, not a later
+        # verify mismatch
+        (bundle_root / "BUNDLE_INFO.json").write_text('{"git_commit": "abc123"}', encoding="utf-8")
+        with self.assertRaises(run_mod.JobError):
+            run_mod.git_commit(bundle_root)
+        out_bad = self.tmp / "bad-commit"
+        self.assertEqual(run_mod.main(["toy", "--root", str(bundle_root), "--out", str(out_bad)]), 2)
+
     def test_job_name_newline_list_jobs_tolerance_and_zero_timeout(self) -> None:
         """Newline job name rejected, non-job json skipped, timeout_seconds=0.0 honored."""
         sleeps = toy_job(command=["{python}", "-c", "import time; time.sleep(5)"])
@@ -715,6 +873,7 @@ class RegressionFixesTest(unittest.TestCase):
         mutating_script = (
             "import pathlib\n"
             "p = pathlib.Path('../../data-in/sample-data/data/x.csv')\n"
+            "p.chmod(0o644)\n"
             "p.write_text('mutated\\n')\n"
         )
         root = make_repo(
@@ -762,6 +921,7 @@ class RegressionFixesTest(unittest.TestCase):
 
         # Modify mounted file bytes without changing .reprojob-commit -> must fail
         data_file = root / "data-in" / "sample-data" / "data" / "x.csv"
+        data_file.chmod(0o644)  # fetched files are read-only
         data_file.write_text("second\n", encoding="utf-8")
         with self.assertRaisesRegex(run_mod.JobError, "inventory"):
             run_mod.run("reader", root, self.tmp / "out-tampered", data_mode="copy")
@@ -824,7 +984,7 @@ class RegressionFixesTest(unittest.TestCase):
                     "lock": {"file": "locks/req.lock", "python_prefix": py_ver, "packages": ["reprojob"]},
                 }
             },
-            lock_content="reprojob==0.1.0\n",
+            lock_content=f"reprojob=={INSTALLED}\n",
             lock_relpath="locks/req.lock",
         )
         spec_path = root / "jobs" / "advance.json"
@@ -849,6 +1009,26 @@ class RegressionFixesTest(unittest.TestCase):
             manifest["inputs"]["digests"]["toy/sub/input.txt"],
             hashlib.sha256(b"original\n").hexdigest(),
         )
+
+
+def test_parse_job_bytes_lock_packages_uses_project_lock_file():
+    spec = toy_job(lock={"packages": ["numpy"]})
+    config = ReprojobConfig(lock=LockConfig(file="locks/req.lock"))
+
+    parsed, _ = run_mod.parse_job_bytes("job", json.dumps(spec).encode(), config=config)
+
+    assert parsed["lock"]["packages"] == ["numpy"]
+
+
+def test_parse_job_bytes_lock_packages_without_any_lock_file_fails():
+    spec = toy_job(lock={"packages": ["numpy"]})
+
+    try:
+        run_mod.parse_job_bytes("job", json.dumps(spec).encode())
+    except run_mod.JobError as exc:
+        assert "needs lock.file" in str(exc)
+    else:
+        raise AssertionError("expected JobError for lock.packages without lock.file")
 
 
 if __name__ == "__main__":

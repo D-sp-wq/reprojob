@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -354,14 +355,42 @@ def config_to_dict(config: ReprojobConfig) -> dict[str, Any]:
     return raw
 
 
-def _read_config_file(path: Path) -> dict[str, Any]:
-    if not path.is_file():
+def _read_text_no_follow(path: Path) -> str:
+    """Read ``path`` as UTF-8 text, refusing a symlink at the last path component."""
+    if path.is_symlink():
+        raise ConfigError(
+            f"{path} is a symlink; reprojob does not follow symlinks for configuration it "
+            "finds by itself (pass the file with --config to use it)"
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ConfigError(f"{path} is not a regular file")
+        try:
+            return fh.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"{path}: {exc}") from exc
+
+
+def _read_config_file(path: Path, *, follow_symlinks: bool = True) -> dict[str, Any]:
+    if not follow_symlinks:
+        text = _read_text_no_follow(path)
+    elif not path.is_file():
         raise ConfigError(f"configuration file does not exist: {path}")
+    else:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"{path}: {exc}") from exc
     suffix = path.suffix.lower()
     if suffix == ".json":
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
             raise ConfigError(f"{path}: {exc}") from exc
         if not isinstance(data, dict):
             raise ConfigError(f"{path}: JSON root must be an object")
@@ -370,8 +399,8 @@ def _read_config_file(path: Path) -> dict[str, Any]:
         if tomllib is None:
             raise ConfigError(f"{path}: tomllib is unavailable on this Python version; use JSON")
         try:
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
             raise ConfigError(f"{path}: {exc}") from exc
         if path.name == "pyproject.toml":
             tool = data.get("tool", {})
@@ -387,6 +416,12 @@ def discover_config_file(root: Path) -> Path | None:
     """Return the default configuration file under ``root``, if one exists."""
     for name in ("reprojob.toml", "reprojob.json", "pyproject.toml"):
         candidate = root / name
+        if candidate.is_symlink():
+            if name == "pyproject.toml":
+                # Not read through a link; it may not even hold a [tool.reprojob] table.
+                continue
+            # Returned so that loading it reports the symlink instead of skipping it quietly.
+            return candidate
         if candidate.is_file():
             if name == "pyproject.toml" and tomllib is not None:
                 try:
@@ -406,10 +441,10 @@ def load_config(root: Path, config_path: Path | None = None) -> ReprojobConfig:
         return config_from_dict(_read_config_file(config_path))
 
     bundle_info = root / "BUNDLE_INFO.json"
-    if bundle_info.is_file():
+    if bundle_info.is_symlink() or bundle_info.is_file():
         try:
-            info = json.loads(bundle_info.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            info = json.loads(_read_text_no_follow(bundle_info))
+        except json.JSONDecodeError as exc:
             raise ConfigError(f"{bundle_info}: {exc}") from exc
         if isinstance(info, dict) and isinstance(info.get("config"), dict):
             return config_from_dict(info["config"])
@@ -420,6 +455,6 @@ def load_config(root: Path, config_path: Path | None = None) -> ReprojobConfig:
 
     discovered = discover_config_file(root)
     if discovered is not None:
-        return config_from_dict(_read_config_file(discovered))
+        return config_from_dict(_read_config_file(discovered, follow_symlinks=False))
 
     return ReprojobConfig()

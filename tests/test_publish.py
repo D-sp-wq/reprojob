@@ -260,6 +260,19 @@ class PublishTests(unittest.TestCase):
         self.assertIn(".git", upload[1]["ignore_patterns"])
         self.assertEqual(tag[1][1]["tag"], "sample-a-0123456789ab")
 
+    def test_hf_tag_failure_reports_completed_upload(self) -> None:
+        """A failed tag must not hide that the upload already happened."""
+        api = FakeHf()
+        with (
+            mock.patch.object(api, "create_tag", side_effect=RuntimeError("private details\nsecond line")),
+            self.assertRaises(publish.PublishError) as error,
+        ):
+            publish.publish_hf(self.root, "demo", COMMIT, branch="sample", api=api, config=TEST_PUB_CONFIG)
+        self.assertEqual([name for name, _ in api.calls].count("upload_folder"), 1)
+        self.assertIn("uploaded owner/demo", str(error.exception))
+        self.assertIn(f"sample-{COMMIT[:12]}", str(error.exception))
+        self.assertNotIn("private details", str(error.exception))
+
     def test_hf_refuses_a_public_dataset(self) -> None:
         api = FakeHf(private=False)
         with self.assertRaisesRegex(publish.PublishError, "not private"):
@@ -316,6 +329,19 @@ class PublishTests(unittest.TestCase):
                 self.root, "demo-sample-a", COMMIT, config=TEST_PUB_CONFIG
             )
 
+    def test_hf_without_namespace_warns_that_trusted_publishing_is_skipped(self) -> None:
+        env = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://example.invalid/token"}
+        err = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(publish, "hf_token", return_value=("", "none")) as token,
+            mock.patch("sys.stderr", err),
+            self.assertRaisesRegex(publish.PublishError, "no Hugging Face token"),
+        ):
+            publish.publish_hf(self.root, "demo-sample-a", COMMIT, config=TEST_PUB_CONFIG)
+        token.assert_called_once_with("")
+        self.assertIn("no Hugging Face namespace set", err.getvalue())
+
     def test_hf_token_exchange_and_fallback(self) -> None:
         seen: list[tuple[str, bytes | None]] = []
 
@@ -348,6 +374,22 @@ class PublishTests(unittest.TestCase):
         body = json.loads(seen[1][1].decode())
         self.assertEqual((body["resource"], body["subject_token"]), ("datasets/u/d", "jwt"))
         self.assertEqual(seen[1][0], "https://huggingface.co/oauth/token")
+
+        for responses in (
+            [[]],
+            [{"value": "jwt"}, []],
+            [{"value": None}],
+            [{"value": "jwt"}, {"access_token": ""}],
+        ):
+            with (
+                self.subTest(responses=responses),
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch("urllib.request.urlopen", fake(responses.copy())),
+                mock.patch("sys.stderr", io.StringIO()) as warning,
+            ):
+                self.assertEqual(publish.hf_token("datasets/u/d"), ("classic", "HF_TOKEN"))
+                self.assertNotIn("jwt", warning.getvalue())
+                self.assertEqual(len(warning.getvalue().splitlines()), 1)
 
         err = urllib.error.HTTPError("https://huggingface.co/oauth/token", 400, "bad", {}, None)
         with (
@@ -586,6 +628,23 @@ class PublishTests(unittest.TestCase):
             2,
         )
 
+    def test_multiline_sidecar_requires_one_matching_entry(self) -> None:
+        """Find the named digest among other rows without accepting ambiguous entries."""
+        sidecar = self.root / "raw/x/b.zip.CHECKSUM"
+        sums = (self.root / "SHA256SUMS").read_text(encoding="utf-8")
+        sidecar.write_text(sums, encoding="utf-8")
+        self.assertEqual(publish.verify(self.root, config=TEST_PUB_CONFIG)["sidecar_checksums"], 1)
+        digest = hashlib.sha256(b"bbbb").hexdigest()
+        alias = f"{digest} *./b.zip\n"
+        other = f"{digest}  other.zip\n"
+        sidecar.write_text(other + "\n" + alias, encoding="utf-8")
+        publish.verify(self.root, config=TEST_PUB_CONFIG)
+        for bad in (other, sums + alias, other + "0" * 64 + "  b.zip", sums + "invalid"):
+            with self.subTest(content=bad):
+                sidecar.write_text(bad, encoding="utf-8")
+                with self.assertRaisesRegex(publish.PublishError, "CHECKSUM disagrees"):
+                    publish.verify(self.root, config=TEST_PUB_CONFIG)
+
     def test_sidecar_with_spaces_and_dot_slash_meta_dirs(self) -> None:
         """Sidecars support spaces in filenames and meta_dirs accepts './' prefixes."""
         ds = Path(self.tmp.name) / "spaced-ds"
@@ -681,6 +740,60 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(out["remote_ref"], "owner/demo-sample-a")
         self.assertEqual(out["remote_url"], "https://www.kaggle.com/datasets/owner/demo-sample-a")
         self.assertEqual(out["remote_version"], 3)
+
+    def test_publish_kaggle_does_not_report_stale_version_when_response_omits_it(self) -> None:
+        """Updating an existing dataset leaves remote_version None when the SDK response omits it."""
+
+        class VersionlessUpdateApi(FakeKaggleDs):
+            def __init__(self) -> None:
+                super().__init__(exists=True)
+                self.version = 4
+
+            def dataset_list(self, mine: bool = False, search: str | None = None, page: int = 1) -> list[Any]:
+                if page > 1:
+                    return []
+                return [
+                    SimpleNamespace(
+                        ref="owner/demo-sample-a",
+                        is_private=True,
+                        current_version_number=self.version,
+                    )
+                ]
+
+            def dataset_create_version(self, folder: str, notes: str, **kw: Any) -> Any:
+                super().dataset_create_version(folder, notes, **kw)
+                self.version += 1
+                return SimpleNamespace(
+                    ref="owner/demo-sample-a",
+                    url="https://www.kaggle.com/datasets/owner/demo-sample-a",
+                    status="ok",
+                    error=None,
+                )
+
+        out = publish.publish_kaggle(
+            self.root,
+            "demo-sample-a",
+            COMMIT,
+            api=VersionlessUpdateApi(),
+            config=TEST_PUB_CONFIG,
+        )
+        self.assertIsNone(out["remote_version"])
+
+    def test_publish_kaggle_reports_an_unimportable_kaggle_package(self) -> None:
+        """publish kaggle names the missing module instead of ending in a traceback."""
+        real_import = __import__
+
+        def fake_import(name: str, *args: object, **kwargs: object) -> object:
+            if name == "kaggle" or name.startswith("kaggle."):
+                raise ModuleNotFoundError("No module named 'six'", name="six")
+            return real_import(name, *args, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {"KAGGLE_API_TOKEN": "test-token"}),
+            mock.patch("builtins.__import__", side_effect=fake_import),
+            self.assertRaisesRegex(publish.PublishError, r"missing module 'six'.*reprojob\[kaggle\]"),
+        ):
+            publish.publish_kaggle(self.root, "demo-sample-a", COMMIT, config=TEST_PUB_CONFIG)
 
     def test_hf_token_refuses_redirects_and_non_https_hub(self) -> None:
         """Hf_token refuses HTTP redirects on OIDC calls and rejects non-HTTPS hubs."""

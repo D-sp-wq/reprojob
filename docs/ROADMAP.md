@@ -1,18 +1,17 @@
 # reprojob Roadmap
 
-`reprojob` 0.1.0 provides the core reproducible job runner, read-only Git data branch fetcher, deterministic offline Kaggle kernel bundler/verifier, and verified private dataset publisher.
+`reprojob` 0.2.1 provides the core reproducible job runner, read-only Git data branch fetcher, deterministic offline Kaggle kernel bundler/verifier, and verified private dataset publisher.
 
 ## Planned Milestones
 
-### 0.2.0 — Developer Experience and Verification Tooling
+### 0.3.0 — Developer Experience and Verification Tooling
 - Standalone `reprojob verify <out-dir>` subcommand to re-verify local `run` output directories against `manifest.json` (matching `reprojob kaggle verify`).
 - `reprojob diff <manifest-a> <manifest-b>` to summarize environment, input listing, timing, and output hash differences between two runs.
 - Strict reproducibility mode (`--strict`) to distinguish lock mismatch, failed exact checks, and ordinary non-zero exits in CI.
 - Minimal inherited child environment with explicit allowlist, manifest/artifact redaction, and an OIDC-only Hugging Face publishing mode (`--oidc-only`).
 - JSON Schema file exported for job specifications (`schemas/job.schema.json`) to enable editor autocompletion and validation.
 
-### 0.3.0 — Extended Backends and Artifact Inspection
-- Optional read-only file-permission hardening (`chmod 0o444`) during `fetch` so symlink-mounted data cannot be accidentally overwritten by a job script.
+### 0.4.0 — Extended Backends and Artifact Inspection
 - Online remote dataset version and digest capture at `reprojob kaggle submit` time for `kaggle.dataset_sources` and `model_sources`.
 - Richer lockfile parsers (support for `uv.lock` and `pip freeze` / PEP 508 environment markers in addition to `requirements.lock`).
 - Structured `--json` output mode across all CLI subcommands for scripting and CI pipelines.

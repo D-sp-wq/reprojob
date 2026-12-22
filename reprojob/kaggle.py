@@ -35,6 +35,8 @@ import sys
 import tarfile
 import tempfile
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -70,6 +72,8 @@ from reprojob.run import (
 )
 
 PENDING_EXIT = 75
+# `reprojob run` exits 2 when it fails after writing the manifest (`post_run_error`).
+POST_RUN_ERROR_EXIT = 2
 RECEIPT_VERSION = 2
 _RUNTIME_FILES = ("__init__.py", "config.py", "run.py")
 _OWNER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
@@ -163,6 +167,23 @@ class KaggleClient(Protocol):
         """Return kernel execution logs for ``ref``."""
 
 
+def kaggle_import_error(exc: ImportError) -> str:
+    """Describe an ``ImportError`` from the optional ``kaggle`` package as an install problem."""
+    missing = f"missing module {exc.name!r}" if exc.name else type(exc).__name__
+    return f'the kaggle package could not be imported ({missing}); run: pip install "reprojob[kaggle]"'
+
+
+@contextmanager
+def _sdk_call(operation: str) -> Iterator[None]:
+    """Translate SDK exceptions without printing potentially sensitive response bodies."""
+    try:
+        yield
+    except ImportError as exc:
+        raise JobError(kaggle_import_error(exc)) from None
+    except Exception as exc:
+        raise JobError(f"Kaggle {operation} failed ({type(exc).__name__})") from None
+
+
 class RealKaggle:
     """Adapter over the optional ``kaggle`` package; authenticates from ``KAGGLE_API_TOKEN``."""
 
@@ -171,23 +192,29 @@ class RealKaggle:
             raise JobError(
                 "KAGGLE_API_TOKEN is not set (configure a Kaggle API token in the environment)"
             )
-        from kaggle.api.kaggle_api_extended import KaggleApi
+        with _sdk_call("authentication"):
+            from kaggle.api.kaggle_api_extended import KaggleApi
 
-        self.api = KaggleApi()
-        self.api.authenticate()
+            self.api = KaggleApi()
+            self.api.authenticate()
 
     def username(self) -> str:
         """Return the authenticated Kaggle account username."""
-        return str(self.api.config_values["username"])
+        username = self.api.config_values.get("username")
+        if not isinstance(username, str) or not username.strip():
+            raise JobError("Kaggle did not return an account username")
+        return username
 
     def push(self, folder: Path, timeout_seconds: int) -> tuple[str, int | None, str | None]:
         """Push ``folder`` as a Kaggle kernel with ``timeout_seconds``."""
-        r = self.api.kernels_push(str(folder), timeout=str(timeout_seconds))
+        with _sdk_call("push"):
+            r = self.api.kernels_push(str(folder), timeout=str(timeout_seconds))
         return r.ref, r.version_number, r.error or None
 
     def status(self, ref: str) -> tuple[str, str | None]:
         """Fetch current execution status for kernel ``ref``."""
-        r = self.api.kernels_status(ref)
+        with _sdk_call("status"):
+            r = self.api.kernels_status(ref)
         parts = ref.split("/")
         version = getattr(r, "version_number", None)
         if len(parts) == 3 and version is not None and str(version).removeprefix("v") != parts[2]:
@@ -196,19 +223,33 @@ class RealKaggle:
         return (st.name if hasattr(st, "name") else str(st)).lower(), r.failure_message or None
 
     def collection_ref(self, ref: str, version: int | None) -> str:
-        """Use a version-scoped ref when the installed SDK supports version labels."""
-        if version is not None and callable(getattr(self.api, "_kernel_version_label", None)):
+        """Use a version-scoped ref when the installed SDK supports version labels.
+
+        The SDK has no public way to ask for this, so support is detected through its private
+        ``_kernel_version_label`` helper. Without it the latest version is collected, and the
+        bundle binding against the submit receipt is what ties the output to the submission.
+        """
+        if version is None:
+            return ref
+        if callable(getattr(self.api, "_kernel_version_label", None)):
             return f"{ref}/{version}"
+        print(
+            f"collect: the installed kaggle package cannot ask for version {version}; "
+            "collecting the latest version, which must still match the submit receipt",
+            file=sys.stderr,
+        )
         return ref
 
     def output(self, ref: str, path: Path) -> list[str]:
         """Download output files for kernel ``ref`` into ``path``."""
-        files, _ = self.api.kernels_output(ref, str(path), force=True, quiet=True)
-        return list(files)
+        with _sdk_call("output"):
+            files, _ = self.api.kernels_output(ref, str(path), force=True, quiet=True)
+            return list(files)
 
     def logs(self, ref: str) -> str:
         """Fetch text logs for kernel ``ref``."""
-        return str(self.api.kernels_logs(ref))
+        with _sdk_call("logs"):
+            return str(self.api.kernels_logs(ref))
 
 
 def resolve_kaggle_settings(spec: dict[str, Any], config: ReprojobConfig) -> dict[str, Any]:
@@ -848,7 +889,11 @@ def _verify_dir(
         return 1, False
     if "run_job_exit" in boot:
         run_exit = boot["run_job_exit"]
-        if not isinstance(run_exit, int) or isinstance(run_exit, bool) or run_exit != exit_code:
+        if (
+            not isinstance(run_exit, int)
+            or isinstance(run_exit, bool)
+            or run_exit != _expected_run_job_exit(exit_code, manifest.get("post_run_error"))
+        ):
             print(
                 f"verify: bootstrap run_job_exit {run_exit!r} disagrees with manifest exit_code "
                 f"{exit_code!r}",
@@ -1011,10 +1056,24 @@ def _verify_dir(
     problems = _unenforced_problems(manifest, env)
     for problem in problems:
         print(f"verify: warning: {problem}", file=sys.stderr)
+    post_run_error = manifest.get("post_run_error")
+    if isinstance(post_run_error, str):
+        print(f"verify: the run failed after the job ended: {post_run_error}", file=sys.stderr)
+        return POST_RUN_ERROR_EXIT, True
     if strict and problems and int(exit_code) == 0:
         print("verify: --strict: treating the warnings above as a failed check", file=sys.stderr)
         return MISMATCH_EXIT, True
-    return int(exit_code), True
+    # Runners before the signal fix stored a job killed by signal N as -N.
+    return (128 - exit_code if exit_code < 0 else int(exit_code)), True
+
+
+def _expected_run_job_exit(exit_code: int, post_run_error: Any) -> int:
+    """Return the ``reprojob run`` exit status that agrees with a manifest's outcome."""
+    if isinstance(post_run_error, str):
+        # run() writes the manifest, then raises, and the CLI exits 2.
+        return POST_RUN_ERROR_EXIT
+    # Older runners stored a signal death as -N, and the CLI then exited with -N & 0xFF.
+    return exit_code & 0xFF if exit_code < 0 else exit_code
 
 
 def _unenforced_problems(manifest: dict[str, Any], env: dict[str, Any]) -> list[str]:
@@ -1056,8 +1115,8 @@ def verify(
     A zero exit code does not cover a lock mismatch or exact checks that differed without being
     enforced; both are printed as warnings, and ``strict=True`` turns them into exit ``3``.
 
-    Returns ``manifest["exit_code"]`` on success (``3`` under ``strict`` as above), or ``1`` if
-    verification fails.
+    Returns ``manifest["exit_code"]`` on success (``3`` under ``strict`` as above, ``2`` when the
+    manifest records a ``post_run_error``), or ``1`` if verification fails.
     """
     loaded_receipt: dict[str, Any] | None = None
     if receipt_path is not None:
