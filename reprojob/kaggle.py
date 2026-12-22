@@ -36,7 +36,7 @@ import tarfile
 import tempfile
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -75,6 +75,8 @@ PENDING_EXIT = 75
 # `reprojob run` exits 2 when it fails after writing the manifest (`post_run_error`).
 POST_RUN_ERROR_EXIT = 2
 RECEIPT_VERSION = 2
+# Written to --out by a collect of a failed kernel; the next collect may replace it.
+KERNEL_LOG = "kaggle-log.txt"
 _RUNTIME_FILES = ("__init__.py", "config.py", "run.py")
 _OWNER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 _COMMIT_HEX = re.compile(r"^[0-9a-f]{40}$")
@@ -545,6 +547,26 @@ def bundle(
     return data, info
 
 
+def _check_build_dir(out: Path, kernel_id: str, code_file: str) -> None:
+    """Refuse ``out`` if a build of ``kernel_id`` there would touch or join other files."""
+    if out.exists() and not out.is_dir():
+        raise JobError(f"output path {out} is not a directory")
+    entries = {p.name: p for p in out.iterdir()} if out.exists() else {}
+    if not entries:
+        return
+    meta: Any = None
+    if entries.keys() == {"kernel-metadata.json", code_file} and all(
+        p.is_file() and not p.is_symlink() for p in entries.values()
+    ):
+        with suppress(OSError, ValueError):
+            meta = json.loads(entries["kernel-metadata.json"].read_text(encoding="utf-8"))
+    if not isinstance(meta, dict) or meta.get("id") != kernel_id:
+        raise JobError(
+            f"output directory {out} is not empty and is not an earlier build of {kernel_id}; "
+            "choose a fresh --out"
+        )
+
+
 def _write_kernel(
     job: str,
     owner: str,
@@ -571,8 +593,9 @@ def _write_kernel(
         settings=settings,
         reprojob_version=info["reprojob_version"],
     )
-    out.mkdir(parents=True, exist_ok=True)
     code_file = f"{slug.replace('-', '_')}.py"
+    _check_build_dir(out, kernel_id, code_file)
+    out.mkdir(parents=True, exist_ok=True)
     (out / code_file).write_text(
         BOOTSTRAP.format(
             commit=info["git_commit"],
@@ -1182,6 +1205,21 @@ def _tree_has_symlink(root: Path) -> bool:
     return False
 
 
+def _collect_dir_problem(out: Path) -> str | None:
+    """Return why ``collect`` cannot use ``out``, or ``None``.
+
+    The log that an earlier collect of a failed kernel left there does not count.
+    """
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        return f"output path {out} is not a directory"
+    if not out.exists():
+        return None
+    for path in out.iterdir():
+        if path.name != KERNEL_LOG or path.is_symlink() or not path.is_file():
+            return f"output directory {out} is not empty"
+    return None
+
+
 def collect(
     job: str,
     client: KaggleClient,
@@ -1240,15 +1278,15 @@ def collect(
     if state in {"queued", "running", "new_script"}:
         print(f"{active_ref}: {state}; collect again later")
         return PENDING_EXIT
+    dir_problem = _collect_dir_problem(out)
     if state != "complete":
-        if out.is_symlink() or (out.exists() and not out.is_dir()):
-            print(f"collect: unsafe output path {out}", file=sys.stderr)
-            return 1
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "kaggle-log.txt").write_text(client.logs(active_ref), encoding="utf-8")
+        log_note = f"log not saved: {dir_problem}"
+        if dir_problem is None:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / KERNEL_LOG).write_text(client.logs(active_ref), encoding="utf-8")
+            log_note = f"log in {out / KERNEL_LOG}"
         print(
-            f"{active_ref}: {state}{': ' + message if message else ''} "
-            f"(log in {out / 'kaggle-log.txt'})",
+            f"{active_ref}: {state}{': ' + message if message else ''} ({log_note})",
             file=sys.stderr,
         )
         return 1
@@ -1261,11 +1299,8 @@ def collect(
         )
         return 1
 
-    if out.is_symlink() or (out.exists() and not out.is_dir()):
-        print(f"collect: output path {out} is not a directory", file=sys.stderr)
-        return 1
-    if out.exists() and any(out.iterdir()):
-        print(f"collect: output directory {out} is not empty", file=sys.stderr)
+    if dir_problem is not None:
+        print(f"collect: {dir_problem}", file=sys.stderr)
         return 1
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1288,6 +1323,7 @@ def collect(
         if not verified_ok:
             return 1
         if out.exists():
+            (out / KERNEL_LOG).unlink(missing_ok=True)
             out.rmdir()
         staging.rename(out)
         return rc
