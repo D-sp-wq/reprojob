@@ -47,6 +47,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -618,6 +619,14 @@ def _hardlink_tree(src: Path, dst: Path) -> None:
                 shutil.copy2(src_file, dst_file)
 
 
+def _make_owner_writable(tree: Path) -> None:
+    """Give a private copy of fetched data its write permissions back."""
+    for dirpath, _dirnames, filenames in os.walk(tree):
+        for path in (Path(dirpath), *(Path(dirpath, name) for name in filenames)):
+            if not path.is_symlink():
+                path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+
+
 def data_inventory_path(data_root: Path, branch: str) -> Path:
     """Return the metadata inventory file path for ``branch`` under ``data_root``."""
     validate_branch_name(branch, "data_branches")
@@ -814,6 +823,7 @@ def _mount_data_with_inventory(
             _hardlink_tree(src, dst)
         else:
             shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
+            _make_owner_writable(dst)
             copied_inv = compute_data_inventory(dst, branch, commit)
             if copied_inv["inventory_sha256"] != inv_summary["inventory_sha256"]:
                 raise JobError(
