@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.2.1 (2026-12-21)
+## 0.2.1 (2026-12-22)
 
 Three fixes to what the manifest says about a run. If a script reads `exit_code`, note the change for jobs killed by a signal.
 
