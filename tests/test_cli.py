@@ -5,13 +5,13 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
 from reprojob import cli
+from reprojob import run as run_mod
 from reprojob.config import DEFAULT_RESULT_DIR
 from tests._helpers import git, make_repo, toy_job
 
@@ -19,7 +19,7 @@ from tests._helpers import git, make_repo, toy_job
 class CliTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(run_mod._rmtree_force, self.tmp)
 
     def test_cli_run_list_and_execute(self) -> None:
         root = make_repo(self.tmp, {"toy": toy_job()})

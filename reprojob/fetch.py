@@ -132,17 +132,19 @@ def _check_sha256sums(tree: Path, branch: str) -> int:
     return len(seen)
 
 
-def _make_files_read_only(tree: Path) -> None:
-    """Clear the write bits on every regular file under ``tree`` (directories stay writable).
+def _make_read_only(tree: Path) -> None:
+    """Clear the write bits on every regular file and directory under ``tree``, and on ``tree``.
 
-    Jobs see fetched data through their data mount; read-only files make an accidental write
-    fail instead of changing the shared copy. A process running as root ignores these bits.
+    Jobs see fetched data through their data mount; a read-only tree makes an accidental write,
+    delete, create or rename fail instead of changing the shared copy. A process running as root
+    ignores these bits, and Windows ignores them on directories, so those are left alone there.
     """
-    for dirpath, _dirnames, filenames in os.walk(tree):
-        for name in filenames:
-            path = Path(dirpath) / name
+    for dirpath, _dirnames, filenames in os.walk(tree, topdown=False):
+        names = filenames if os.name == "nt" else [*filenames, "."]
+        for name in names:
+            path = Path(dirpath, name)
             st = os.lstat(path)
-            if stat.S_ISREG(st.st_mode):
+            if stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode):
                 os.chmod(path, stat.S_IMODE(st.st_mode) & ~0o222)
 
 
@@ -214,7 +216,7 @@ def _extract_archive_atomically(
             )
         _check_sha256sums(staging, branch)
         (staging / COMMIT_MARKER).write_text(commit + "\n", encoding="utf-8")
-        _make_files_read_only(staging)
+        _make_read_only(staging)
         inv = compute_data_inventory(staging, branch, commit)
         inv_path = data_inventory_path(data_root, branch)
         if inv_path.parent.is_symlink() or inv_path.is_symlink():

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,7 +21,7 @@ from tests._helpers import as_lock_match, git, make_repo, toy_job
 class FetchDataTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(run_mod._rmtree_force, self.tmp)
         patcher = as_lock_match(True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -103,7 +102,7 @@ class FetchDataTest(unittest.TestCase):
         self.assertEqual(m["results"], [])
 
     def test_fetched_files_are_read_only(self) -> None:
-        """Fetched data files lose their write bits so a job cannot change them by accident."""
+        """Fetched data loses its write bits so a job cannot change it by accident."""
         job = toy_job(data_branches=["sample-data"])
         del job["expect_stdout"]
         cfg_toml = '[data]\nallowed_branches = ["sample-data"]\n'
@@ -112,11 +111,75 @@ class FetchDataTest(unittest.TestCase):
         git(root, "remote", "add", "origin", str(remote))
         fetch_mod.fetch("d", root)
         dst = root / "data-in" / "sample-data"
-        for path in (dst / "data" / "x.csv", dst / ".reprojob-commit"):
+        read_only = [dst / "data" / "x.csv", dst / ".reprojob-commit"]
+        if os.name != "nt":
+            read_only += [dst, dst / "data"]
+        for path in read_only:
             self.assertEqual(path.stat().st_mode & 0o222, 0, path)
         # A second fetch can still replace the read-only tree.
         fetch_mod.fetch("d", root)
+        self.assertEqual([p.name for p in dst.parent.glob(".sample-data-*")], [])
         self.assertEqual((dst / "data" / "x.csv").read_text(encoding="utf-8"), "1,2\n")
+
+    _TOUCH_DATA = (
+        "import json, os, pathlib\n"
+        'data = pathlib.Path("../../data-in/sample-data")\n'
+        "def attempt(action):\n"
+        "    try:\n"
+        "        action()\n"
+        "    except PermissionError:\n"
+        '        return "refused"\n'
+        '    return "done"\n'
+        'pathlib.Path("own.csv").write_text("own")\n'
+        "print(json.dumps({\n"
+        '    "overwrite": attempt(lambda: (data / "data/x.csv").write_text("9")),\n'
+        '    "create": attempt(lambda: (data / "data/new.csv").write_text("9")),\n'
+        '    "create at the top": attempt(lambda: (data / "new.csv").write_text("9")),\n'
+        '    "replace": attempt(lambda: os.replace("own.csv", data / "data/x.csv")),\n'
+        '    "delete": attempt(lambda: os.unlink(data / "data/x.csv")),\n'
+        '    "rename": attempt(lambda: (data / "data").rename(data / "moved")),\n'
+        "}))\n"
+    )
+
+    @unittest.skipIf(os.name == "nt" or os.geteuid() == 0, "root ignores permission bits")
+    def test_a_job_cannot_change_mounted_data(self) -> None:
+        """Through the default mount every kind of change is refused and the data stays as fetched."""
+        root = self._fetched_job(
+            toy_job(data_branches=["sample-data"], command=["{python}", "-c", self._TOUCH_DATA])
+        )
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("d", root, out, data_mode="symlink"), 0)
+        got = json.loads((out / "stdout.txt").read_text(encoding="utf-8"))
+        self.assertEqual(set(got.values()), {"refused"}, got)
+        data = root / "data-in" / "sample-data" / "data"
+        self.assertEqual([p.name for p in data.iterdir()], ["x.csv"])
+
+    def test_a_copy_mount_stays_writable(self) -> None:
+        """A job may write into its private copy, and the shared data does not change."""
+        root = self._fetched_job(
+            toy_job(data_branches=["sample-data"], command=["{python}", "-c", self._TOUCH_DATA])
+        )
+        out = self.tmp / "out"
+        self.assertEqual(run_mod.run("d", root, out, data_mode="copy"), 0)
+        got = json.loads((out / "stdout.txt").read_text(encoding="utf-8"))
+        self.assertEqual(set(got.values()), {"done"}, got)
+        self.assertFalse((out / "work").exists())
+        data = root / "data-in" / "sample-data" / "data"
+        self.assertEqual((data / "x.csv").read_text(encoding="utf-8"), "1,2\n")
+
+    def test_a_failed_fetch_leaves_the_old_data_and_no_temporary_folders(self) -> None:
+        """Read-only folders do not get in the way of undoing a failed swap."""
+        root = self._fetched_job(toy_job(data_branches=["sample-data"]))
+        data_root = root / "data-in"
+        before = sorted(p.name for p in data_root.iterdir())
+        with (
+            mock.patch.object(fetch_mod.os, "replace", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            fetch_mod.fetch("d", root)
+        self.assertEqual(sorted(p.name for p in data_root.iterdir()), before)
+        text = (data_root / "sample-data" / "data" / "x.csv").read_text(encoding="utf-8")
+        self.assertEqual(text, "1,2\n")
 
     def _remote_with_sums(self, sums: str) -> tuple[Path, Path]:
         """A project whose sample-data branch carries ``SHA256SUMS`` with the given text."""
@@ -150,7 +213,7 @@ class FetchDataTest(unittest.TestCase):
         for i, (needle, sums) in enumerate(cases.items()):
             with self.subTest(needle):
                 self.tmp = Path(tempfile.mkdtemp())
-                self.addCleanup(shutil.rmtree, self.tmp)
+                self.addCleanup(run_mod._rmtree_force, self.tmp)
                 root, _ = self._remote_with_sums(sums)
                 with self.assertRaisesRegex(run_mod.JobError, needle):
                     fetch_mod.fetch("d", root)

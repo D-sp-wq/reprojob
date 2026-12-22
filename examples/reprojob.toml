@@ -18,8 +18,9 @@ dir = "data-in"
 ref_prefix = "refs/reprojob-data"
 remote = "origin"
 # "symlink" (default) mounts fetched data with zero copy overhead.
-# Note: OS-level read-only permissions (chmod 0o444) are not enforced yet;
-# use "copy" if a job script might write into the mounted data directory.
+# Fetched files and folders have no write permission, so a job cannot change them
+# by accident. Root ignores that; use "copy" for jobs that run as root or that
+# write into the mounted data directory.
 # Other valid values: "hardlink", "copy".
 mode = "symlink"
 # Declare allowed data branches explicitly. Any external source stored on a

@@ -20,4 +20,4 @@ We aim to acknowledge reports within 7 days and coordinate a fix before public d
 
 - **`reprojob run` is not a sandbox or container.** Jobs execute as the current OS user with access to that user's environment, network, and filesystem.
 - **Job `env` is not for secrets.** Every `reprojob run` writes `job_spec` verbatim into `manifest.json`; never put tokens or passwords in a job file's `env` map.
-- **Data-branch mounts are not OS-enforced read-only yet.** Default `symlink` and `hardlink` mounts avoid copying large datasets, and share the source files' permissions. Use `--data-mode copy` if a job script might write into mounted data paths.
+- **Data-branch mounts are read-only through file permissions, not through a read-only mount.** `reprojob fetch` clears the write bits on fetched files and, except on Windows, on their folders, and the default `symlink` and `hardlink` mounts share them. That stops accidents, not intent: root ignores the bits, and a job running as your user can set them again. A run fails when the shared data no longer matches its inventory afterwards. Use `--data-mode copy` for jobs that run as root or that write into mounted data paths.

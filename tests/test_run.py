@@ -114,7 +114,7 @@ class LoadJobTest(unittest.TestCase):
 class RunJobTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(run_mod._rmtree_force, self.tmp)
         patcher = as_lock_match(True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -291,7 +291,7 @@ class RunJobTest(unittest.TestCase):
 class ConfigurableLockAndDataMountTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(run_mod._rmtree_force, self.tmp)
 
     def test_configurable_lock_and_data_sources(self) -> None:
         """Lockfile, packages, python_prefix, and data sources come from config or job spec."""
@@ -921,7 +921,8 @@ class RegressionFixesTest(unittest.TestCase):
 
         # Modify mounted file bytes without changing .reprojob-commit -> must fail
         data_file = root / "data-in" / "sample-data" / "data" / "x.csv"
-        data_file.chmod(0o644)  # fetched files are read-only
+        data_file.chmod(0o644)  # fetched files and folders are read-only
+        data_file.parent.chmod(0o755)
         data_file.write_text("second\n", encoding="utf-8")
         with self.assertRaisesRegex(run_mod.JobError, "inventory"):
             run_mod.run("reader", root, self.tmp / "out-tampered", data_mode="copy")
