@@ -145,6 +145,72 @@ class KaggleJobTest(unittest.TestCase):
             (self.tmp / "b" / "kaggle-log.txt").read_text(encoding="utf-8"), "the kernel log"
         )
 
+    def test_collect_after_a_failed_kernel_can_reuse_the_folder(self) -> None:
+        """The log of the failed kernel does not block the next collect, and stays until it succeeds."""
+        out = self.tmp / "got"
+        failed = FakeKaggle(self.tmp, "error")
+        good = FakeKaggle(self.tmp)
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
+                self.assertEqual(kaggle_mod.collect("toy", failed, out, root=self.root), 1)
+                self.assertEqual([p.name for p in out.iterdir()], ["kaggle-log.txt"])
+        self.assertEqual(kaggle_mod.submit("toy", good, self.root), 0)
+        self.assertEqual(kaggle_mod.collect("toy", good, out, "0" * 64, root=self.root), 1)
+        bootstrap = good.working / "kaggle_bootstrap.json"
+        content = bootstrap.read_bytes()
+        bootstrap.unlink()
+        self.assertEqual(kaggle_mod.collect("toy", good, out, root=self.root), 1)
+        self.assertEqual([p.name for p in out.iterdir()], ["kaggle-log.txt"])
+        bootstrap.write_bytes(content)
+        self.assertEqual(kaggle_mod.collect("toy", good, out, root=self.root), 0)
+        self.assertTrue((out / DEFAULT_RESULT_DIR / "manifest.json").is_file())
+        self.assertFalse((out / "kaggle-log.txt").exists())
+
+    def test_collect_of_a_failed_kernel_leaves_other_files_alone(self) -> None:
+        """The log is not added to a folder that holds something else, such as earlier results."""
+        failed = FakeKaggle(self.tmp, "error")
+        target = self.tmp / "target.txt"
+        target.write_text("keep", encoding="utf-8")
+        used, linked, plain = self.tmp / "used", self.tmp / "linked", self.tmp / "plain"
+        used.mkdir()
+        (used / "manifest.json").write_text("{}", encoding="utf-8")
+        linked.mkdir()
+        (linked / "kaggle-log.txt").symlink_to(target)
+        plain.write_text("a file", encoding="utf-8")
+        for out, reason in ((used, "not empty"), (linked, "not empty"), (plain, "not a directory")):
+            err = io.StringIO()
+            with self.subTest(out.name), contextlib.redirect_stderr(err):
+                self.assertEqual(kaggle_mod.collect("toy", failed, out, root=self.root), 1)
+                self.assertIn("someone/reprojob-toy: error: boom (log not saved: ", err.getvalue())
+                self.assertIn(reason, err.getvalue())
+        self.assertEqual([p.name for p in used.iterdir()], ["manifest.json"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
+    def test_build_writes_only_to_a_fresh_folder_or_its_own_earlier_build(self) -> None:
+        """Another kernel's files, or any other file, stop the build; the same kernel is rebuilt."""
+        out = self.tmp / "k"
+        first = kaggle_mod.build("toy", "someone", out, self.root)
+        self.assertEqual(kaggle_mod.build("toy", "someone", out, self.root), first)
+
+        def files() -> dict[str, bytes]:
+            return {p.name: p.read_bytes() for p in out.iterdir()}
+
+        before = files()
+        with self.assertRaisesRegex(run_mod.JobError, "not an earlier build of other/reprojob-toy"):
+            kaggle_mod.build("toy", "other", out, self.root)
+        self.assertEqual(files(), before)
+        (out / "notes.txt").write_text("mine", encoding="utf-8")
+        with self.assertRaisesRegex(run_mod.JobError, "not empty"):
+            kaggle_mod.build("toy", "someone", out, self.root)
+        (out / "notes.txt").unlink()
+        for text in ("not JSON", "[]"):
+            with self.subTest(text):
+                (out / "kernel-metadata.json").write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(run_mod.JobError, "not empty"):
+                    kaggle_mod.build("toy", "someone", out, self.root)
+        with self.assertRaisesRegex(run_mod.JobError, "not a directory"):
+            kaggle_mod.build("toy", "someone", out / "kernel-metadata.json", self.root)
+
     def test_a_failing_job_still_reports_through_the_manifest(self) -> None:
         root = make_repo(self.tmp / "r2", {"toy": toy_job(command=["{python}", "job.py", "5"])})
         fake = FakeKaggle(self.tmp / "r2")
