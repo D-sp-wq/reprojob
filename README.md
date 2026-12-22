@@ -101,6 +101,18 @@ reprojob publish verify examples/dataset
 }
 ```
 
+### Proving a result
+
+Re-verify any local run directory against its `manifest.json`, generate an in-toto v1 statement for GitHub Artifact Attestations, or compare two runs:
+
+```bash
+reprojob verify out/reprojob-smoke
+reprojob attest out/reprojob-smoke
+reprojob diff out/run-a out/run-b
+```
+
+In CI, [compute.yml](examples/workflows/compute.yml) passes `attestation.predicate.json` and the result files to `actions/attest` so anyone can later check a downloaded file with `gh attestation verify`. See [Signed provenance and attestations](docs/attestation.md) for the predicate format, redaction flags, and verification steps.
+
 ## CLI Reference
 
 Run `reprojob --version` to print the installed version, or `reprojob <subcommand> --help` for full option help.
@@ -109,6 +121,9 @@ Run `reprojob --version` to print the installed version, or `reprojob <subcomman
 |---|---|---|
 | `reprojob --version` | — | Print the installed `reprojob` version and exit |
 | `reprojob run [JOB]` | `--list`, `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--out DIR`, `--keep-work`, `--data-mode {symlink,hardlink,copy}` | List or execute a named compute job in an isolated working copy (default `--out`: `<root>/out/compute/<job>-<utc>-<id>`) |
+| `reprojob verify DIR` | `--json`, `--strict` | Verify a local run directory against its `manifest.json` (`results/`, `stdout.txt`, `stderr.txt`, and `inputs` listing) |
+| `reprojob attest DIR` | `--include-host-env`, `--strict`, `--json` | Verify a run directory and write deterministic `attestation.intoto.json` and `attestation.predicate.json` files |
+| `reprojob diff MANIFEST_A MANIFEST_B` | `--json` | Compare two manifests or run directories (exits `0` if results and stdout match, `1` if they differ) |
 | `reprojob fetch JOB` | `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--remote NAME` | Fetch a job's configured Git data branches by resolved commit SHA and write content inventories under `<data_dir>/.reprojob-inventories/` |
 | `reprojob kaggle build JOB` | `--owner USER` (req), `--out DIR` (req), `--root DIR`, `--jobs-dir DIR`, `--config FILE` | Build a deterministic offline Kaggle kernel folder from committed `HEAD` |
 | `reprojob kaggle submit JOB` | `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--receipt FILE` | Build and push a private Kaggle kernel and save a submit receipt (default `out/kaggle/receipts/<job>.json`) |
@@ -190,9 +205,9 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 | Exit code | Meaning |
 |---|---|
 | `0` | Success (all enforced checks passed) |
-| `1` | Verification failure (`kaggle verify`, `publish verify`) or Kaggle/publish runtime error |
+| `1` | Verification failure (`verify`, `attest`, `kaggle verify`, `publish verify`), `diff` mismatch (results or stdout differ), or Kaggle/publish runtime error |
 | `2` | Invalid CLI usage, bad job spec or config, missing configured lockfile, symlinked/unsafe inputs, non-empty `--out` directory, or Git error; also a run that failed after the job ended (`post_run_error` in `manifest.json`, which `kaggle collect/verify` report the same way) |
-| `3` | Job exited `0`, but `expect_stdout` or `expect_sha256` differed under a matching lock (`exact_checks_enforced: true`); with `kaggle collect/verify --strict`, also when the kernel did not match the lock or exact checks differed without being enforced |
+| `3` | Job exited `0`, but `expect_stdout` or `expect_sha256` differed under a matching lock (`exact_checks_enforced: true`); with `--strict` on `verify`, `attest`, or `kaggle collect/verify`, also when the lock did not match or exact checks differed without being enforced |
 | `75` | Kaggle kernel is still queued or running (`EX_TEMPFAIL` — run `reprojob kaggle collect` again later) |
 | `124` | Job exceeded `timeout_minutes` (kills the job's process group on POSIX) |
 | *other* | The compute job's own non-zero exit code (or `126`/`127` if `command[0]` cannot be executed); a job killed by signal N exits `128 + N` (for example `137` for `SIGKILL`) and `manifest.json` records N in `signal` |
@@ -229,6 +244,7 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 ## Documentation
 
 - [Architecture, schemas, and security invariants](docs/DESIGN.md)
+- [Signed provenance and attestations](docs/attestation.md)
 - [Contributing guide](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
 - [Roadmap and good first issues](ROADMAP.md)

@@ -211,7 +211,8 @@ class ConfigTest(unittest.TestCase):
             "import sys\n"
             "before = list(sys.path)\n"
             "import reprojob, reprojob.config, reprojob.run, reprojob.fetch, "
-            "reprojob.kaggle, reprojob.publish, reprojob.cli\n"
+            "reprojob.kaggle, reprojob.publish, reprojob.verify, reprojob.attest, "
+            "reprojob.diff, reprojob.cli\n"
             "assert sys.path == before, (before, sys.path)\n"
         )
         res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

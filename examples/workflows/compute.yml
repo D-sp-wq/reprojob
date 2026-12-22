@@ -26,7 +26,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: compute-${{ github.ref }}-${{ inputs.job }}-${{ inputs.backend }}
@@ -34,6 +33,11 @@ concurrency:
 
 jobs:
   run:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
     runs-on: ${{ inputs.backend == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.backend == 'self-hosted' && 1440 || 360 }}
     env:
@@ -69,6 +73,23 @@ jobs:
         env:
           REPROJOB_BACKEND: ${{ env.BACKEND == 'self-hosted' && 'self-hosted' || 'github-actions' }}
         run: reprojob run "$JOB" --out "$OUT_DIR"
+
+      - name: Build attestation statement
+        if: env.BACKEND == 'actions' || env.BACKEND == 'self-hosted'
+        shell: bash
+        # Requires reprojob >= 0.3.0 (or installing from main until 0.3.0 is released).
+        run: reprojob attest "$OUT_DIR"
+
+      - name: Sign attestation with GitHub Artifact Attestations
+        if: env.BACKEND == 'actions' || env.BACKEND == 'self-hosted'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.OUT_DIR }}/results/**
+            ${{ env.OUT_DIR }}/stdout.txt
+            ${{ env.OUT_DIR }}/stderr.txt
+          predicate-type: https://github.com/javadzareei/reprojob/blob/main/docs/attestation.md#v1
+          predicate-path: ${{ env.OUT_DIR }}/attestation.predicate.json
 
       - name: Install Kaggle extra
         if: startsWith(env.BACKEND, 'kaggle-')
