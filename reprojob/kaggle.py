@@ -625,19 +625,49 @@ def build(
     return _write_kernel(job, owner, out, root, config=config, jobs_dir=jobs_dir)
 
 
-def _write_receipt_atomically(path: Path, receipt: dict[str, Any]) -> None:
-    if path.is_symlink() or (path.exists() and path.is_dir()):
-        raise JobError(f"unsafe submit receipt path {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _own_receipt_path(path: Path, data: bytes) -> Path:
+    """Return the path beside ``path`` that belongs to the receipt in ``data`` alone."""
+    try:
+        own_id = json.loads(data)["submission_id"]
+    except (ValueError, KeyError, TypeError):
+        own_id = None
+    if not isinstance(own_id, str) or not _SUBMISSION_ID.fullmatch(own_id):
+        own_id = hashlib.sha256(data).hexdigest()[:32]
+    return path.with_name(f"{path.stem}.{own_id}{path.suffix}")
+
+
+def _write_receipt_atomically(path: Path, data: bytes) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(receipt, indent=1, sort_keys=True) + "\n")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         os.replace(tmp_path, path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def _prepare_receipt_path(path: Path) -> None:
+    """Check ``path`` before a push, and keep a receipt that is already there under its own name."""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise JobError(f"unsafe submit receipt path {path}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            earlier = path.read_bytes()
+            _write_receipt_atomically(_own_receipt_path(path, earlier), earlier)
+    except OSError as exc:
+        raise JobError(f"cannot use submit receipt path {path}: {exc}") from exc
+
+
+def _save_receipt(path: Path, receipt: dict[str, Any]) -> Path:
+    """Write ``receipt`` under its own name, then to ``path`` as the latest one; return the former."""
+    data = (json.dumps(receipt, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    own = _own_receipt_path(path, data)
+    _write_receipt_atomically(own, data)
+    _write_receipt_atomically(path, data)
+    return own
 
 
 def _load_submit_receipt(
@@ -723,7 +753,14 @@ def submit(
     jobs_dir: Path | None = None,
     receipt_path: Path | None = None,
 ) -> int:
-    """Build and push the Kaggle kernel for ``job`` using ``client`` and write a submit receipt."""
+    """Build and push the Kaggle kernel for ``job`` using ``client`` and write a submit receipt.
+
+    The receipt goes to ``receipt_path`` (by default ``out/kaggle/receipts/<job>.json``), which
+    always holds the latest one, and to a file beside it named after the submission ID, which no
+    later submit replaces.
+    """
+    rpath = receipt_path if receipt_path is not None else default_receipt_path(root, job)
+    _prepare_receipt_path(rpath)
     submission_id = uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix="reprojob-kaggle-") as tmp:
         info = _write_kernel(
@@ -742,7 +779,6 @@ def submit(
         print("kaggle push failed: provider returned an invalid kernel version", file=sys.stderr)
         return 1
 
-    rpath = receipt_path if receipt_path is not None else default_receipt_path(root, job)
     receipt = {
         "receipt_version": RECEIPT_VERSION,
         "submission_id": submission_id,
@@ -758,7 +794,7 @@ def submit(
         "reprojob_version": info["reprojob_version"],
         "submitted_utc": utc_now(),
     }
-    _write_receipt_atomically(rpath, receipt)
+    own_path = _save_receipt(rpath, receipt)
 
     print(
         json.dumps(
@@ -774,6 +810,7 @@ def submit(
                 "bundle_bytes": info["bundle_bytes"],
                 "uncommitted_changes": info["uncommitted_changes"],
                 "receipt": str(rpath),
+                "receipt_copy": str(own_path),
             },
             indent=1,
         )

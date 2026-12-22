@@ -588,6 +588,61 @@ class KaggleJobTest(unittest.TestCase):
         second.working = fresh_working
         self.assertEqual(kaggle_mod.collect("toy", second, out, receipt_path=second_receipt), 0)
 
+    def test_a_second_submit_keeps_the_first_receipt(self) -> None:
+        """The usual path holds the latest receipt; each submission also has a file of its own."""
+        for name, explicit in (("default", None), ("explicit", self.tmp / "runs" / "submit.json")):
+            with self.subTest(name):
+                latest = explicit or kaggle_mod.default_receipt_path(self.root, "toy")
+                copies = []
+                for run in ("first", "second"):
+                    work = self.tmp / name / run
+                    work.mkdir(parents=True)
+                    fake = FakeKaggle(work)
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        self.assertEqual(
+                            kaggle_mod.submit("toy", fake, self.root, receipt_path=explicit), 0
+                        )
+                    summary = json.loads(buf.getvalue())
+                    self.assertEqual(summary["receipt"], str(latest))
+                    copy = Path(summary["receipt_copy"])
+                    self.assertEqual(copy.name, f"{latest.stem}.{summary['submission_id']}.json")
+                    self.assertEqual(copy.read_bytes(), latest.read_bytes())
+                    copies.append((copy, fake))
+                self.assertEqual(sorted(latest.parent.iterdir()), sorted([latest, *(c for c, _ in copies)]))
+                for number, (copy, fake) in enumerate(copies):
+                    out = self.tmp / name / f"out-{number}"
+                    self.assertEqual(
+                        kaggle_mod.collect("toy", fake, out, root=self.root, receipt_path=copy), 0
+                    )
+
+    def test_submit_keeps_whatever_file_is_at_the_receipt_path(self) -> None:
+        """A receipt from an older release, or another file, moves aside instead of being lost."""
+        path = kaggle_mod.default_receipt_path(self.root, "toy")
+        path.parent.mkdir(parents=True)
+        for text in ('{"submission_id": "' + "a" * 32 + '"}', '{"receipt_version": 1}', "[]", "not JSON"):
+            with self.subTest(text):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(kaggle_mod.submit("toy", FakeKaggle(self.tmp), self.root), 0)
+                kept = [p for p in path.parent.iterdir() if p.read_text(encoding="utf-8") == text]
+                self.assertEqual(len(kept), 1)
+        self.assertTrue((path.parent / f"toy.{'a' * 32}.json").is_file())
+
+    def test_submit_checks_the_receipt_path_before_it_pushes(self) -> None:
+        """A kernel without a receipt cannot be collected, so a bad path stops the submit first."""
+        target = self.tmp / "target.json"
+        target.write_text("keep", encoding="utf-8")
+        link = self.tmp / "link.json"
+        link.symlink_to(target)
+        folder = self.tmp / "folder.json"
+        folder.mkdir()
+        fake = FakeKaggle(self.tmp)
+        for path in (link, folder, target / "below-a-file.json"):
+            with self.subTest(path.name), self.assertRaisesRegex(run_mod.JobError, "receipt path"):
+                kaggle_mod.submit("toy", fake, self.root, receipt_path=path)
+        self.assertEqual(fake.pushed, [])
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
     def test_status_and_collect_read_the_pinned_job_with_explicit_config(self) -> None:
         """Working-tree edits do not override the committed job; a receipt preserves its settings."""
         path = self.root / "jobs" / "toy.json"
