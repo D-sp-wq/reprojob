@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.2.1 (2026-12-22)
+
+Three fixes to what the manifest says about a run. If a script reads `exit_code`, note the change for jobs killed by a signal.
+
+- A job killed by a signal now exits 128 + N, and the new `signal` field in the manifest records N. Before, the manifest held -N and the command exited with another number. `kaggle collect` and `kaggle verify` accept such runs, and runs with a `post_run_error`, instead of reporting them as inconsistent.
+- `reprojob run` checks lock package versions with the job's own Python and environment (`PYTHONPATH`, user site-packages, venv interpreter), so the manifest records the versions the job actually imported.
+- A job whose output log cannot be written (for example on a full disk) runs to its own end, and the manifest gives the reason in `post_run_error`, instead of hanging until the timeout.
+- The PyPI page links to the repository, issues and changelog.
 - The package version is set in one place, `reprojob/__init__.py`; `pyproject.toml` reads it at build time.
 - CI pins every GitHub Action to a commit, checks out without saved credentials, lints the workflows with zizmor, reports test coverage, and runs the test suite on macOS as well as Linux.
 
