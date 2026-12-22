@@ -18,7 +18,9 @@ jobs:
         os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
         include:
-          - os: macos-latest
+          # Intel macOS: GitHub reports capacity constraints for hosted arm64 macOS
+          # runners, and arm64 jobs here were cancelled unstarted after 15 minutes.
+          - os: macos-26-intel
             python-version: "3.13"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
