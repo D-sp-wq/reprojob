@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.2.2 (2026-12-22)
+
+Fixes for jobs that could use the wrong settings or lose data, and for the record of a run. Two things to know when you upgrade: folders of fetched data are read-only now, so run `chmod -R u+w data-in` before you delete them by hand, and `kaggle build` refuses a folder that holds other files.
+
+- A `BUNDLE_INFO.json` left in a Git checkout no longer replaces the project's own configuration; it is used only in an extracted bundle.
+- Folders of fetched data are read-only too, so a job cannot delete, add or replace shared files. A `copy` mount is writable.
+- `kaggle submit` keeps the receipt of every submission: each one is also written to `<job>.<submission id>.json` beside the latest `<job>.json`, and an unusable receipt path is refused before the kernel is pushed.
+- `kaggle collect` can reuse a folder that holds only the log of an earlier failed kernel, and a failed collect no longer writes into a folder with other files. `kaggle build` refuses a folder that holds anything but an earlier build of the same kernel.
+- The job manifest records empty directories that a job creates or removes.
+- A job that overrides only `lock.packages` is accepted when the project configuration names the lock file.
+- `reprojob publish` reports a missing `huggingface_hub` and failures of the Hugging Face or Kaggle SDK as one `::error::` line instead of a traceback.
+- On Windows, a fetch that cannot get the data lock names the lock file and says that another fetch may hold it.
+
 ## 0.2.1 (2026-12-22)
 
 Three fixes to what the manifest says about a run. If a script reads `exit_code`, note the change for jobs killed by a signal.
