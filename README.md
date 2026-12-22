@@ -121,7 +121,7 @@ Run `reprojob --version` to print the installed version, or `reprojob <subcomman
 
 ## Configuration, Lockfile Format, and Limits
 
-When `--config` is not passed, `reprojob` loads configuration in order: `BUNDLE_INFO.json` (inside an extracted Kaggle bundle) -> `REPROJOB_CONFIG` -> `<root>/reprojob.toml` -> `<root>/reprojob.json` -> `[tool.reprojob]` in `<root>/pyproject.toml` -> built-in defaults. Files that reprojob finds by itself (`BUNDLE_INFO.json`, `reprojob.toml`, `reprojob.json`) must not be symlinks, and a symlinked `pyproject.toml` is skipped; a file passed with `--config` or `REPROJOB_CONFIG` may be a symlink.
+When `--config` is not passed, `reprojob` loads configuration in order: `BUNDLE_INFO.json` (only inside an extracted Kaggle bundle, not in a folder with a `.git`) -> `REPROJOB_CONFIG` -> `<root>/reprojob.toml` -> `<root>/reprojob.json` -> `[tool.reprojob]` in `<root>/pyproject.toml` -> built-in defaults. Files that reprojob finds by itself (`BUNDLE_INFO.json`, `reprojob.toml`, `reprojob.json`) must not be symlinks, and a symlinked `pyproject.toml` is skipped; a file passed with `--config` or `REPROJOB_CONFIG` may be a symlink.
 
 See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 
