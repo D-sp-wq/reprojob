@@ -50,11 +50,14 @@ def verify_single_file(base_dir: Path, filename: str, expected_sha: Any) -> str 
     if not isinstance(expected_sha, str) or not SHA256_HEX.fullmatch(expected_sha):
         return f"missing or invalid hash for {filename}"
     candidate = base_dir / filename
-    if candidate.is_symlink() or not candidate.is_file():
+    if candidate.is_symlink():
         return f"missing file {filename}"
-    if not candidate.resolve().is_relative_to(base_dir.resolve()):
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(base_dir.resolve()):
         return f"unsafe path {filename}"
-    if sha256_file(candidate) != expected_sha:
+    if not resolved.is_file():
+        return f"missing file {filename}"
+    if sha256_file(resolved) != expected_sha:
         return f"SHA-256 mismatch for {filename}"
     return None
 
@@ -78,10 +81,13 @@ def unenforced_problems(
 
 def _load_and_validate_manifest(run_dir: Path, run_resolved: Path) -> tuple[dict[str, Any], str]:
     manifest_path = run_dir / "manifest.json"
-    if manifest_path.is_symlink() or not manifest_path.resolve().is_relative_to(run_resolved):
+    if manifest_path.is_symlink():
+        raise VerifyError("unsafe manifest.json path")
+    manifest_resolved = manifest_path.resolve()
+    if not manifest_resolved.is_relative_to(run_resolved):
         raise VerifyError("unsafe manifest.json path")
     try:
-        manifest_bytes = manifest_path.read_bytes()
+        manifest_bytes = manifest_resolved.read_bytes()
         manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
         manifest = json.loads(manifest_bytes.decode("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:

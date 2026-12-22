@@ -21,21 +21,29 @@ class DiffError(Exception):
 
 def resolve_manifest_path(target: Path) -> Path:
     """Resolve ``target`` as either a manifest file or a run directory containing ``manifest.json``."""
-    if target.is_dir():
-        candidate = target / "manifest.json"
-        if not candidate.is_file():
+    resolved = target.resolve()
+    if resolved.is_dir():
+        candidate = (resolved / "manifest.json").resolve()
+        if not candidate.is_relative_to(resolved) or not candidate.is_file():
             raise DiffError(f"no manifest.json in directory {target}")
         return candidate
-    if target.is_file():
-        return target
+    if resolved.is_file():
+        base_dir = resolved.parent
+        if not resolved.is_relative_to(base_dir):
+            raise DiffError(f"unsafe manifest path {target}")
+        return resolved
     raise DiffError(f"manifest or run directory not found: {target}")
 
 
 def load_manifest(target: Path) -> tuple[Path, dict[str, Any]]:
     """Load and validate a manifest JSON object from ``target``."""
     path = resolve_manifest_path(target)
+    base_dir = path.parent.resolve()
+    resolved = path.resolve()
+    if not resolved.is_relative_to(base_dir):
+        raise DiffError(f"unsafe manifest path {target}")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(resolved.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise DiffError(f"cannot read manifest {path}: {exc}") from None
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
