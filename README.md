@@ -155,7 +155,7 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 - **`workdir`**: must name a safe relative **directory** inside one of `paths` (not a regular file) and **cannot** be `.` (because `safe_relpath` rejects `.`). If a tool expects to run at the repository root, set `workdir` to a subfolder inside `paths` and change directory to `..`, as shown in [`examples/jobs/unit-tests.json`](examples/jobs/unit-tests.json).
 - **`results_exclude`**: uses Python's `fnmatch.fnmatch` against relative POSIX output paths (so `*` matches across `/` path separators and case sensitivity follows the host OS). Any path declared in `expect_sha256` cannot also match a pattern in `results_exclude` (conflicting specs are rejected with exit `2`).
 - **Kaggle kernel slug and title**: `<slug_prefix>-<job>` (and the generated kernel title) must be `5` to `50` characters.
-- **Job output**: `reprojob run` keeps at most 256 MiB of each of `stdout.txt` and `stderr.txt`. The rest is dropped, `manifest.json` records `output_truncated: true`, and `expect_stdout` counts as a mismatch.
+- **Job output**: `reprojob run` keeps at most 256 MiB of each of `stdout.txt` and `stderr.txt`. The rest is dropped, `manifest.json` records `output_truncated: true`, and `expect_stdout` counts as a mismatch. If a log cannot be written, for example on a full disk, the job still runs to its own end; `post_run_error` in the manifest gives the reason and `reprojob run` exits `2`.
 - **Kaggle bundle size**: capped at `kaggle.max_bundle_bytes` (default `4_000_000` bytes).
 - **Dataset commit**: `reprojob publish hf|kaggle --commit` requires a full 40-character lower-case hex Git SHA.
 

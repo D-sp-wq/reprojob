@@ -1182,14 +1182,36 @@ def data_lock(data_root: Path, *, shared: bool) -> Iterator[None]:
         yield
 
 
-def _pump(src: IO[bytes], dst: IO[bytes], limit: int, state: dict[str, bool]) -> None:
-    """Copy ``src`` to ``dst`` until ``limit`` bytes are written, then read and drop the rest."""
+def _open_log(path: Path) -> IO[bytes]:
+    """Open a job log unbuffered, so a write error shows at the write and not at close."""
+    return path.open("wb", buffering=0)
+
+
+def _write_log(dst: IO[bytes], data: bytes, state: dict[str, Any]) -> None:
+    """Write all of ``data`` to a job log; the first error goes to ``state["log_error"]``."""
+    if state["log_error"] is not None:
+        return
+    view = memoryview(data)
+    try:
+        while view:
+            # An unbuffered file may take only part of the data, for example on a full disk.
+            view = view[dst.write(view) :]
+    except (OSError, ValueError) as exc:
+        state["log_error"] = f"writing the job's output failed: {exc}"
+
+
+def _pump(src: IO[bytes], dst: IO[bytes], limit: int, state: dict[str, Any]) -> None:
+    """Copy ``src`` to ``dst`` until ``limit`` bytes are written, then read and drop the rest.
+
+    A failed write does not stop the reading: a job whose output nobody reads blocks on a
+    full pipe until its timeout.
+    """
     written = 0
     try:
         while chunk := src.read(65536):
             room = limit - written
             if room > 0:
-                dst.write(chunk[:room])
+                _write_log(dst, chunk[:room], state)
                 written += min(room, len(chunk))
             if len(chunk) > room:
                 state["truncated"] = True
@@ -1204,14 +1226,16 @@ def _execute(
     out: Path,
     timeout: float,
     max_log_bytes: int,
-) -> tuple[int, bool, bool]:
-    """Run ``cmd`` with output captured to ``out``; return (exit code, timed out, truncated).
+) -> tuple[int, bool, bool, str | None]:
+    """Run ``cmd`` with output captured to ``out``.
 
-    Each of ``stdout.txt`` and ``stderr.txt`` keeps at most ``max_log_bytes`` bytes.
+    Returns (exit code, timed out, truncated, log error). Each of ``stdout.txt`` and
+    ``stderr.txt`` keeps at most ``max_log_bytes`` bytes. The log error says why a log could
+    not be written; the job still runs to its own end.
     """
     timed_out = False
-    state = {"truncated": False}
-    with (out / "stdout.txt").open("wb") as so, (out / "stderr.txt").open("wb") as se:
+    state: dict[str, Any] = {"truncated": False, "log_error": None}
+    with _open_log(out / "stdout.txt") as so, _open_log(out / "stderr.txt") as se:
         try:
             proc = subprocess.Popen(
                 cmd,
@@ -1222,13 +1246,13 @@ def _execute(
                 start_new_session=(os.name == "posix"),
             )
         except OSError as exc:
-            se.write(f"reprojob: failed to execute {cmd[0]!r}: {exc}\n".encode())
+            _write_log(se, f"reprojob: failed to execute {cmd[0]!r}: {exc}\n".encode(), state)
             code = (
                 127
                 if isinstance(exc, FileNotFoundError)
                 else (126 if isinstance(exc, PermissionError) else 2)
             )
-            return code, False, False
+            return code, False, False, state["log_error"]
         assert proc.stdout is not None and proc.stderr is not None
         pumps = [
             threading.Thread(target=_pump, args=(stream, dst, max_log_bytes, state), daemon=True)
@@ -1266,10 +1290,11 @@ def _execute(
         proc.stdout.close()
         proc.stderr.close()
         if stopped_leftovers:
-            se.write(b"reprojob: stopped processes the job left running\n")
+            _write_log(se, b"reprojob: stopped processes the job left running\n", state)
         if state["truncated"]:
-            se.write(f"reprojob: output cut at {max_log_bytes} bytes per stream\n".encode())
-    return code, timed_out, state["truncated"]
+            note = f"reprojob: output cut at {max_log_bytes} bytes per stream\n"
+            _write_log(se, note.encode(), state)
+    return code, timed_out, state["truncated"], state["log_error"]
 
 
 def run(
@@ -1358,7 +1383,7 @@ def run(
         cmd = [python if c == "{python}" else c for c in spec["command"]]
         env = job_environment(spec)
         started, t0 = utc_now(), time.monotonic()
-        code, timed_out, truncated = _execute(
+        code, timed_out, truncated, log_error = _execute(
             cmd,
             work_cwd,
             env,
@@ -1373,14 +1398,14 @@ def run(
         if killed_by is not None:
             code = 128 + killed_by
 
-        post_error: str | None = None
+        post_errors: list[str] = [] if log_error is None else [log_error]
         if spec["data_branches"]:
             data_root = root / data_dir
             try:
                 for branch in spec["data_branches"]:
                     verify_data_inventory(data_root, branch, data_commits[branch])
             except JobError as exc:
-                post_error = str(exc)
+                post_errors.append(str(exc))
     finally:
         data_guard.close()
 
@@ -1449,7 +1474,11 @@ def run(
         enforce = env_info["matches_lock"] is not False
         stdout_ok: bool | None = None
         if expected_stdout_bytes is not None:
-            stdout_ok = not truncated and (out / "stdout.txt").read_bytes() == expected_stdout_bytes
+            stdout_ok = (
+                not truncated
+                and log_error is None
+                and (out / "stdout.txt").read_bytes() == expected_stdout_bytes
+            )
         sums = {}
         for rel, h in sorted(spec["expect_sha256"].items()):
             got = after.get(rel)
@@ -1486,11 +1515,12 @@ def run(
             }
         )
     except OSError as exc:
-        post_error = f"recording the results failed: {exc}"
+        post_errors.append(f"recording the results failed: {exc}")
     finally:
         if not keep_work:
             with contextlib.suppress(OSError):
                 _rmtree_force(work)
+    post_error = "; ".join(post_errors) or None
     manifest["post_run_error"] = post_error
     manifest_path = out / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
