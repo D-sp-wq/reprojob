@@ -81,7 +81,7 @@ reprojob kaggle build smoke --owner your-kaggle-user --out out/kaggle-smoke --jo
 - Writes two files to `out/kaggle-smoke/`:
   - `reprojob_smoke.py` — self-extracting Python script containing the committed files at `HEAD` plus the `reprojob` runner.
   - `kernel-metadata.json` — private Kaggle kernel metadata (`"is_private": true`).
-- Prints a JSON summary with `bundle_sha256` and `execution_fingerprint`. Each `kaggle submit` also records a unique submission ID in both the kernel and the receipt (`out/kaggle/receipts/<job>.json` by default). Keep the receipt and pass `--receipt FILE` when collecting from another checkout or CI run. Receipt-based collection checks the ID even when two submissions have identical bundle hashes. With older receipts, submit again to create a receipt with the submission ID.
+- Prints a JSON summary with `bundle_sha256` and `execution_fingerprint`. Each `kaggle submit` also records a unique submission ID in both the kernel and the receipt (`out/kaggle/receipts/<job>.json` by default). That file always holds the latest receipt; each submission also gets a copy of its own beside it, `<job>.<submission id>.json`, so a second submit never replaces the receipt of a run you have not collected yet. Keep the receipt and pass `--receipt FILE` when collecting from another checkout or CI run. Receipt-based collection checks the ID even when two submissions have identical bundle hashes. With older receipts, submit again to create a receipt with the submission ID.
 
 ### 4. Verify the included synthetic example dataset
 
@@ -111,7 +111,7 @@ Run `reprojob --version` to print the installed version, or `reprojob <subcomman
 | `reprojob run [JOB]` | `--list`, `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--out DIR`, `--keep-work`, `--data-mode {symlink,hardlink,copy}` | List or execute a named compute job in an isolated working copy (default `--out`: `<root>/out/compute/<job>-<utc>-<id>`) |
 | `reprojob fetch JOB` | `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--remote NAME` | Fetch a job's configured Git data branches by resolved commit SHA and write content inventories under `<data_dir>/.reprojob-inventories/` |
 | `reprojob kaggle build JOB` | `--owner USER` (req), `--out DIR` (req), `--root DIR`, `--jobs-dir DIR`, `--config FILE` | Build a deterministic offline Kaggle kernel folder from committed `HEAD` |
-| `reprojob kaggle submit JOB` | `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--receipt FILE` | Build and push a private Kaggle kernel and save a submit receipt (default `out/kaggle/receipts/<job>.json`) |
+| `reprojob kaggle submit JOB` | `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--receipt FILE` | Build and push a private Kaggle kernel and save a submit receipt (default `out/kaggle/receipts/<job>.json`, with a copy per submission beside it) |
 | `reprojob kaggle status JOB` | `--root DIR`, `--jobs-dir DIR`, `--config FILE` | Check the current execution state of a Kaggle kernel |
 | `reprojob kaggle collect JOB` | `--out DIR` (req), `--expect-bundle SHA`, `--receipt FILE`, `--allow-unbound`, `--strict`, `--root DIR`, `--jobs-dir DIR`, `--config FILE` | Download outputs into an empty staging dir, verify against the submit receipt (or `--expect-bundle`), and install into `--out` (exits `75` if pending) |
 | `reprojob kaggle verify DIR` | `--expect-bundle SHA`, `--receipt FILE`, `--result-dir NAME`, `--strict` | Verify an already-downloaded Kaggle output directory (marks unbound inspection with `"unbound": true`) |
