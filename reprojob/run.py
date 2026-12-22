@@ -1446,7 +1446,7 @@ def run(
                     "status": "changed" if rel in before else "new",
                 }
             )
-        removed = sorted((set(before) | before_dirs) - after.keys() - after_dirs)
+        removed = sorted((before.keys() - after.keys()) | (before_dirs - after_dirs - after.keys()))
         # Mounting creates parent directories that are not job outputs.
         mount_parents = {p.as_posix() for path in mounted_paths for p in Path(path).parents}
         result_dirs = sorted(

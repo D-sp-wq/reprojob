@@ -152,6 +152,22 @@ class SnapshotTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._td.cleanup()
 
+    def test_file_replaced_by_directory_is_recorded_as_removed(self) -> None:
+        script = (
+            "from pathlib import Path\n"
+            "path = Path('input.txt')\n"
+            "path.unlink()\n"
+            "path.mkdir()\n"
+        )
+        spec = toy_job(command=["{python}", "-c", script])
+        spec.pop("expect_stdout")
+        root = make_repo(self.tmp, {"toy": spec})
+        out = self.tmp / "out"
+        self.assertEqual(run_quiet("toy", root, out), 0)
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        self.assertIn("toy/sub/input.txt", manifest["removed_inputs"])
+        self.assertIn("toy/sub/input.txt", manifest["result_directories"])
+
     def test_manifest_records_created_and_removed_empty_directories(self) -> None:
         script = (
             "from pathlib import Path\n"
