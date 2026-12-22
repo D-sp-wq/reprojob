@@ -125,6 +125,31 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(config.ConfigError):
                 config.config_from_dict(raw)
 
+    def test_bundle_config_is_used_only_in_an_extracted_bundle(self) -> None:
+        """A BUNDLE_INFO.json left in a Git checkout does not replace the project's own config."""
+        (self.root / "BUNDLE_INFO.json").write_text(
+            json.dumps({"config": {"jobs_dir": "from-bundle"}}), encoding="utf-8"
+        )
+        (self.root / "reprojob.toml").write_text('jobs_dir = "from-toml"\n', encoding="utf-8")
+        other = self.root / "other.toml"
+        other.write_text('jobs_dir = "from-env"\n', encoding="utf-8")
+        named = {"REPROJOB_CONFIG": str(other)}
+
+        self.assertEqual(config.load_config(self.root).jobs_dir, "from-bundle")
+        with mock.patch.dict(os.environ, named):
+            self.assertEqual(config.load_config(self.root).jobs_dir, "from-bundle")
+
+        # .git is a folder in a clone and a file in a linked worktree or submodule.
+        git_path = self.root / ".git"
+        for make in (git_path.mkdir, lambda: git_path.write_text("gitdir: elsewhere\n")):
+            make()
+            with self.subTest(git_is_dir=git_path.is_dir()):
+                self.assertEqual(config.load_config(self.root).jobs_dir, "from-toml")
+                with mock.patch.dict(os.environ, named):
+                    self.assertEqual(config.load_config(self.root).jobs_dir, "from-env")
+            if git_path.is_dir():
+                git_path.rmdir()
+
     @unittest.skipIf(os.name == "nt", "symlinks need extra rights on Windows")
     def test_found_config_files_are_not_read_through_symlinks(self) -> None:
         """Config that reprojob finds by itself must not be a symlink; --config may be one."""

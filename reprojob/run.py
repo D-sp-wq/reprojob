@@ -57,10 +57,12 @@ from pathlib import Path
 from typing import IO, Any
 
 from reprojob.config import (
+    BUNDLE_INFO,
     VALID_DATA_MODES,
     ConfigError,
     LockConfig,
     ReprojobConfig,
+    is_bundle,
     load_config,
     lock_config_from_dict,
     validate_relpath,
@@ -851,18 +853,13 @@ def mount_data(
     return commits
 
 
-def _is_bundle(root: Path) -> bool:
-    """Return whether ``root`` is an extracted Kaggle bundle rather than a Git checkout."""
-    return (root / "BUNDLE_INFO.json").is_file() and not (root / ".git").exists()
-
-
 def git_commit(root: Path) -> str | None:
     """Return the commit SHA from ``git rev-parse HEAD``.
 
     Only an extracted bundle with no ``.git`` falls back to ``BUNDLE_INFO.json``.
     """
-    info = root / "BUNDLE_INFO.json"
-    if _is_bundle(root):
+    info = root / BUNDLE_INFO
+    if is_bundle(root):
         try:
             data = json.loads(info.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -896,7 +893,7 @@ def git_commit(root: Path) -> str | None:
 
 def git_dirty(root: Path, paths: list[str]) -> bool | None:
     """Return whether ``paths`` have uncommitted Git changes under ``root``."""
-    if _is_bundle(root):
+    if is_bundle(root):
         return False
     try:
         res = subprocess.run(

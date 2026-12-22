@@ -2,7 +2,7 @@
 
 Configuration is resolved in the following order when ``config_path`` is not given:
 
-1. ``BUNDLE_INFO.json`` embedded ``config`` block (inside an extracted Kaggle bundle).
+1. ``BUNDLE_INFO.json`` embedded ``config`` block (only inside an extracted Kaggle bundle).
 2. The file named by the ``REPROJOB_CONFIG`` environment variable (if set).
 3. ``<root>/reprojob.toml``
 4. ``<root>/reprojob.json``
@@ -25,6 +25,7 @@ try:
 except ImportError:  # pragma: no cover - Python 3.10 fallback inside Kaggle images
     tomllib = None  # type: ignore[assignment]
 
+BUNDLE_INFO = "BUNDLE_INFO.json"
 DEFAULT_JOBS_DIR = "jobs"
 DEFAULT_DATA_DIR = "data-in"
 DEFAULT_REF_PREFIX = "refs/reprojob-data"
@@ -435,13 +436,22 @@ def discover_config_file(root: Path) -> Path | None:
     return None
 
 
+def is_bundle(root: Path) -> bool:
+    """Return whether ``root`` is an extracted Kaggle bundle rather than a Git checkout."""
+    info = root / BUNDLE_INFO
+    return (info.is_symlink() or info.is_file()) and not (root / ".git").exists()
+
+
 def load_config(root: Path, config_path: Path | None = None) -> ReprojobConfig:
-    """Load :class:`ReprojobConfig` for ``root`` from an explicit file, env var, or defaults."""
+    """Load :class:`ReprojobConfig` for ``root`` from an explicit file, env var, or defaults.
+
+    A ``BUNDLE_INFO.json`` left in a Git checkout is ignored; see :func:`is_bundle`.
+    """
     if config_path is not None:
         return config_from_dict(_read_config_file(config_path))
 
-    bundle_info = root / "BUNDLE_INFO.json"
-    if bundle_info.is_symlink() or bundle_info.is_file():
+    if is_bundle(root):
+        bundle_info = root / BUNDLE_INFO
         try:
             info = json.loads(_read_text_no_follow(bundle_info))
         except json.JSONDecodeError as exc:
