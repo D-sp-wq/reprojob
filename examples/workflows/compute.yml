@@ -53,8 +53,8 @@ jobs:
 
       - name: Install reprojob
         # Pin a published release, or install from a Git tag/commit:
-        # python -m pip install --quiet "reprojob @ git+https://github.com/<owner>/reprojob.git@v0.2.1"
-        run: python -m pip install --quiet "reprojob==0.2.1"
+        # python -m pip install --quiet "reprojob @ git+https://github.com/<owner>/reprojob.git@v0.2.2"
+        run: python -m pip install --quiet "reprojob==0.2.2"
 
       - name: Fetch configured data branches
         if: env.BACKEND == 'actions' || env.BACKEND == 'self-hosted'
@@ -73,8 +73,8 @@ jobs:
       - name: Install Kaggle extra
         if: startsWith(env.BACKEND, 'kaggle-')
         shell: bash
-        # Or from Git: "reprojob[kaggle] @ git+https://github.com/<owner>/reprojob.git@v0.2.1"
-        run: python -m pip install --quiet "reprojob[kaggle]==0.2.1"
+        # Or from Git: "reprojob[kaggle] @ git+https://github.com/<owner>/reprojob.git@v0.2.2"
+        run: python -m pip install --quiet "reprojob[kaggle]==0.2.2"
 
       - name: Submit Kaggle kernel
         if: env.BACKEND == 'kaggle-submit'

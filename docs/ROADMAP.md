@@ -1,6 +1,6 @@
 # reprojob Roadmap
 
-`reprojob` 0.2.1 provides the core reproducible job runner, read-only Git data branch fetcher, deterministic offline Kaggle kernel bundler/verifier, and verified private dataset publisher.
+`reprojob` 0.2.2 provides the core reproducible job runner, read-only Git data branch fetcher, deterministic offline Kaggle kernel bundler/verifier, and verified private dataset publisher.
 
 ## Planned Milestones
 
