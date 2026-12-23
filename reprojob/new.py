@@ -239,6 +239,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         assert cfg is not None
         directory = resolve_jobs_dir(root, cfg, args.jobs_dir)
+        if not directory.resolve().is_relative_to(root):
+            raise JobError(f"jobs directory {directory} is outside the repository {root}")
         target = directory / f"{args.job}.json"
         if not target.resolve().is_relative_to(root):
             raise JobError(f"{target} is outside the repository {root}")
