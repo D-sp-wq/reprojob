@@ -42,6 +42,8 @@ class StrictRunTest(unittest.TestCase):
                 "fails": toy_job(command=["{python}", "job.py", "7"], lock=_lock(python_prefix="9.99.")),
                 "differs": toy_job(expect_stdout="toy/sub/input.txt"),
                 "sleeps": toy_job(command=["{python}", "-c", "import time; time.sleep(30)"]),
+                "via-shell": toy_job(command=["sh", "-c", "echo hello from the toy job"], lock=_lock()),
+                "named-python": toy_job(command=[sys.executable, "job.py"], lock=_lock()),
             },
             lock_content=f"reprojob=={INSTALLED}\nnot-installed-pkg==1.0\n",
             lock_relpath=LOCK,
@@ -88,6 +90,18 @@ class StrictRunTest(unittest.TestCase):
         code, m, _ = self._run("other-package", strict=True)
         self.assertEqual(code, run_mod.STRICT_LOCK_EXIT)
         self.assertEqual(m["strict_lock_problems"], ["package:not-installed-pkg"])
+
+    def test_a_command_that_is_not_a_python_fails(self) -> None:
+        # The probe can only check reprojob's own Python here, which proves nothing about the job's.
+        code, m, _ = self._run("via-shell", strict=True)
+        self.assertEqual(code, run_mod.STRICT_LOCK_EXIT)
+        self.assertEqual(m["strict_lock_problems"], ["interpreter_unknown"])
+        self.assertTrue(m["environment"]["matches_lock"])  # matches_lock itself is unchanged
+        self.assertEqual(self._run("via-shell")[0], 0)
+
+    def test_a_python_named_by_path_passes(self) -> None:
+        code, m, _ = self._run("named-python", strict=True)
+        self.assertEqual((code, m["strict_lock_problems"]), (0, []))
 
     def test_the_jobs_own_failure_keeps_its_code(self) -> None:
         code, m, _ = self._run("fails", strict=True)
@@ -152,6 +166,9 @@ class StrictLockProblemsTest(unittest.TestCase):
         # Without python_prefix only the implementation is compared.
         no_prefix = LockConfig(file=LOCK)
         self.assertEqual(problems(self._env(python="9.99.0"), no_prefix), [])
+        self.assertEqual(problems(self._env(), cfg, ["bash", "-c", "x"]), ["interpreter_unknown"])
+        self.assertEqual(problems(self._env(), cfg, ["{python}", "x.py"]), [])
+        self.assertEqual(problems(self._env(), cfg, [".venv/bin/python3.12", "x.py"]), [])
         no_file = LockConfig(python_prefix=PY_PREFIX)
         self.assertEqual(problems(self._env(lock_packages={}), no_file), ["no_lock_file"])
 

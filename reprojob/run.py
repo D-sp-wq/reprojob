@@ -1094,17 +1094,23 @@ def environment(
     }
 
 
-def strict_lock_problems(env_info: dict[str, Any], lock_config: LockConfig) -> list[str]:
+def strict_lock_problems(
+    env_info: dict[str, Any], lock_config: LockConfig, command: list[str] | None = None
+) -> list[str]:
     """Return why ``env_info`` does not prove a run matched its lock; empty when it does.
 
     Used by ``reprojob run --strict``. Each entry is one stable word, so CI can read it:
-    ``no_lock_file``, ``interpreter_probe_failed``, ``python``, ``implementation``,
-    ``no_checked_packages`` or ``package:<name>``. Without ``lock.python_prefix`` the Python
-    version itself is not compared, only the implementation.
+    ``no_lock_file``, ``interpreter_unknown``, ``interpreter_probe_failed``, ``python``,
+    ``implementation``, ``no_checked_packages`` or ``package:<name>``. Without
+    ``lock.python_prefix`` the Python version itself is not compared, only the implementation.
+    ``interpreter_unknown`` means ``command[0]`` is neither ``{python}`` nor a Python (a shell,
+    ``uv``, ``make``, a script), so the probe could only look at reprojob's own interpreter.
     """
     problems: list[str] = []
     if lock_config.file is None:
         problems.append("no_lock_file")
+    if command and command[0] != "{python}" and not PYTHON_NAME.match(Path(command[0]).name):
+        problems.append("interpreter_unknown")
     if env_info.get("python") is None:
         problems.append("interpreter_probe_failed")
         return problems
@@ -1557,7 +1563,7 @@ def run(
         job_exited_zero = code == 0 and not timed_out
         if code == 0 and enforce and not exact_ok:
             code = MISMATCH_EXIT
-        problems = strict_lock_problems(env_info, lock_cfg) if strict else None
+        problems = strict_lock_problems(env_info, lock_cfg, spec["command"]) if strict else None
         if problems and job_exited_zero:
             code = STRICT_LOCK_EXIT
             strict_failed = True
