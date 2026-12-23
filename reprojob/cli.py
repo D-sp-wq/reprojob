@@ -5,6 +5,7 @@ Subcommands:
     - ``reprojob fetch``: fetch a job's configured Git data branches.
     - ``reprojob kaggle {build,submit,status,collect,verify}``: offline Kaggle kernel lifecycle.
     - ``reprojob publish {verify,hf,kaggle}``: verify and publish private datasets.
+    - ``reprojob new <job> ... -- <command>``: write a job file from a command line.
 """
 
 from __future__ import annotations
@@ -12,13 +13,14 @@ from __future__ import annotations
 import argparse
 import sys
 
-from reprojob import __version__, fetch, kaggle, publish, run
+from reprojob import __version__, fetch, kaggle, new, publish, run
 
 _DISPATCH = {
     "run": run.main,
     "fetch": fetch.main,
     "kaggle": kaggle.main,
     "publish": publish.main,
+    "new": new.main,
 }
 
 

@@ -70,7 +70,22 @@ What this produces:
   - `out/reprojob-smoke/stdout.txt` (`OK count=10 sum_of_squares=385`) and `stderr.txt`
   - `out/reprojob-smoke/results/examples/scripts/summary.json` (copied from the job's working copy because it was newly created)
 
-### 3. Build an offline Kaggle kernel bundle
+### 3. Write a job file from a command line
+
+Instead of hand-writing the JSON, start from the command itself:
+
+```bash
+reprojob new train --path src --path data/train.csv --timeout 30 -- python src/train.py --seed 7
+```
+
+- Everything after `--` becomes the job's `command`; a leading `python` or `python3` becomes `{python}`.
+- `--path` can be repeated. When it is missing and a word of the command is a file of the repository, that file's directory is used and the output says so. When nothing can be found, the command stops and asks for `--path`.
+- `--workdir` overrides the working directory (default: chosen so it lies inside one of the paths), `--timeout` is in minutes, `--description` sets the description.
+- The result goes through the same validation as `reprojob run` before it is written; an existing job file is never overwritten; `--print` writes to standard output instead.
+
+Then run it: `reprojob run train`.
+
+### 4. Build an offline Kaggle kernel bundle
 
 ```bash
 reprojob kaggle build smoke --owner your-kaggle-user --out out/kaggle-smoke --jobs-dir examples/jobs
@@ -83,7 +98,7 @@ reprojob kaggle build smoke --owner your-kaggle-user --out out/kaggle-smoke --jo
   - `kernel-metadata.json` — private Kaggle kernel metadata (`"is_private": true`).
 - Prints a JSON summary with `bundle_sha256` and `execution_fingerprint`. Each `kaggle submit` also records a unique submission ID in both the kernel and the receipt (`out/kaggle/receipts/<job>.json` by default). That file always holds the latest receipt; each submission also gets a copy of its own beside it, `<job>.<submission id>.json`, so a second submit never replaces the receipt of a run you have not collected yet. Keep the receipt and pass `--receipt FILE` when collecting from another checkout or CI run. Receipt-based collection checks the ID even when two submissions have identical bundle hashes. With older receipts, submit again to create a receipt with the submission ID.
 
-### 4. Verify the included synthetic example dataset
+### 5. Verify the included synthetic example dataset
 
 ```bash
 reprojob publish verify examples/dataset
