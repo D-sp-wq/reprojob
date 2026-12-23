@@ -240,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         assert cfg is not None
         directory = resolve_jobs_dir(root, cfg, args.jobs_dir)
         target = directory / f"{args.job}.json"
+        if not target.resolve().is_relative_to(root):
+            raise JobError(f"{target} is outside the repository {root}")
         if target.exists():
             raise JobError(
                 f"{target} exists; reprojob never overwrites a job file, pass --print or another name"
