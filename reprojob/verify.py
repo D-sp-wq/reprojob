@@ -13,7 +13,7 @@ Checks:
 Exit status:
     - ``0``: run directory verified against ``manifest.json``.
     - ``1``: verification failed (missing, unsafe, tampered, or unlisted files).
-    - ``2``: invalid CLI usage.
+    - ``2``: invalid CLI usage, or the manifest records a ``post_run_error``.
     - ``3``: with ``--strict``, verification succeeded but ``manifest.json`` records a lock
       mismatch or exact checks that differed without being enforced.
 """
@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import Any
 
 from reprojob.run import MISMATCH_EXIT, SHA256_HEX, JobError, safe_relpath, sha256_file
+
+POST_RUN_ERROR_EXIT = 2
 
 
 class VerifyError(Exception):
@@ -111,6 +113,9 @@ def _load_and_validate_manifest(run_dir: Path, run_resolved: Path) -> tuple[dict
         raise VerifyError("manifest.json missing valid git_commit")
     if not isinstance(manifest.get("environment"), dict):
         raise VerifyError("manifest.json environment must be an object")
+    post_run_error = manifest.get("post_run_error")
+    if post_run_error is not None and not isinstance(post_run_error, str):
+        raise VerifyError("manifest.json post_run_error must be a string or null")
     return manifest, manifest_sha256
 
 
@@ -247,9 +252,11 @@ def verify_run(out_dir: Path, *, strict: bool = False, as_json: bool = False) ->
 
     manifest = verified["manifest"]
     env = manifest["environment"]
+    post_run_error = manifest.get("post_run_error")
+    has_post_run_error = isinstance(post_run_error, str)
     problems = unenforced_problems(manifest, env)
     summary = {
-        "verified": True,
+        "verified": not has_post_run_error,
         "job": manifest["job"],
         "exit_code": manifest["exit_code"],
         "timed_out": manifest["timed_out"],
@@ -261,6 +268,7 @@ def verify_run(out_dir: Path, *, strict: bool = False, as_json: bool = False) ->
         "stdout_matches_expected": manifest.get("stdout_matches_expected"),
         "expected_sha256_all_ok": manifest.get("expected_sha256_all_ok"),
         "exact_checks_enforced": manifest.get("exact_checks_enforced"),
+        "post_run_error": post_run_error,
         "python": env.get("python"),
         "packages": env.get("packages"),
         "matches_lock": env.get("matches_lock"),
@@ -268,7 +276,7 @@ def verify_run(out_dir: Path, *, strict: bool = False, as_json: bool = False) ->
     }
     if as_json:
         print(json.dumps(summary, indent=1))
-    else:
+    elif not has_post_run_error:
         n_res = verified["results"]
         res_label = "1 result" if n_res == 1 else f"{n_res} results"
         parts = [res_label, "stdout and stderr match"]
@@ -278,6 +286,9 @@ def verify_run(out_dir: Path, *, strict: bool = False, as_json: bool = False) ->
 
     for problem in problems:
         print(f"verify: warning: {problem}", file=sys.stderr)
+    if has_post_run_error:
+        print(f"verify: the run failed after the job ended: {post_run_error}", file=sys.stderr)
+        return POST_RUN_ERROR_EXIT
     if strict and problems:
         print("verify: --strict: treating the warnings above as a failed check", file=sys.stderr)
         return MISMATCH_EXIT

@@ -221,6 +221,35 @@ class VerifyRunTests(unittest.TestCase):
             verify_mod.main([])
         self.assertEqual(cm.exception.code, 2)
 
+    def test_post_run_error_exits_2_with_and_without_strict(self) -> None:
+        """Runs with post_run_error exit 2 (not 0) and do not print verify: OK."""
+        post_err = _build_run_dir(
+            self.tmp,
+            "post-err",
+            manifest_overrides={"post_run_error": "mounted data changed during the run"},
+        )
+        for strict in (False, True):
+            out = io.StringIO()
+            err = io.StringIO()
+            args = [str(post_err), "--strict"] if strict else [str(post_err)]
+            with (
+                self.subTest(strict=strict),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                rc = verify_mod.main(args)
+            self.assertEqual(rc, 2)
+            self.assertNotIn("verify: OK", out.getvalue())
+            self.assertIn("the run failed after the job ended", err.getvalue())
+
+        jout = io.StringIO()
+        with contextlib.redirect_stdout(jout), contextlib.redirect_stderr(io.StringIO()):
+            rc_json = verify_mod.main([str(post_err), "--json"])
+        self.assertEqual(rc_json, 2)
+        summary = json.loads(jout.getvalue())
+        self.assertFalse(summary["verified"])
+        self.assertEqual(summary["post_run_error"], "mounted data changed during the run")
+
 
 if __name__ == "__main__":
     unittest.main()

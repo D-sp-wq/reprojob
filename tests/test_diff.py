@@ -184,6 +184,21 @@ class DiffTests(unittest.TestCase):
             with self.subTest(bad=bad), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(diff_mod.main([str(valid), str(bad)]), 2)
 
+    def test_missing_stdout_sha256_in_both_manifests_exits_2(self) -> None:
+        """Manifests lacking stdout_sha256 never count as reproduced (exit 2)."""
+        a = _manifest()
+        b = _manifest()
+        del a["stdout_sha256"]
+        b["stdout_sha256"] = None
+        pa = self._write("no-so-a", a)
+        pb = self._write("no-so-b", b)
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = diff_mod.main([str(pa), str(pb)])
+        self.assertEqual(rc, 2)
+        self.assertIn("stdout_sha256", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

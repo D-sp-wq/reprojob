@@ -1,6 +1,6 @@
 # reprojob Roadmap
 
-`reprojob` 0.2.1 provides the core reproducible job runner, read-only Git data branch fetcher, deterministic offline Kaggle kernel bundler/verifier, and verified private dataset publisher.
+`reprojob` 0.2.2 provides the core reproducible job runner, read-only Git data branch fetcher, deterministic offline Kaggle kernel bundler/verifier, and verified private dataset publisher.
 
 ## Planned Milestones
 
@@ -8,7 +8,7 @@
 - [x] Standalone `reprojob verify <out-dir>` subcommand to re-verify local `run` output directories against `manifest.json` (matching `reprojob kaggle verify`).
 - [x] `reprojob attest <out-dir>` subcommand and GitHub Artifact Attestations workflow support (`attestation.intoto.json`, `attestation.predicate.json`, and `docs/attestation.md`).
 - [x] `reprojob diff <manifest-a> <manifest-b>` to summarize environment, input listing, timing, and output hash differences between two runs.
-- [x] Strict reproducibility mode (`--strict`) to distinguish lock mismatch, failed exact checks, and ordinary non-zero exits in CI.
+- Strict reproducibility mode (`--strict`) to distinguish lock mismatch, failed exact checks, and ordinary non-zero exits in CI.
 - Minimal inherited child environment with explicit allowlist, manifest/artifact redaction, and an OIDC-only Hugging Face publishing mode (`--oidc-only`).
 - JSON Schema file exported for job specifications (`schemas/job.schema.json`) to enable editor autocompletion and validation.
 

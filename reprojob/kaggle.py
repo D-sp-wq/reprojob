@@ -36,7 +36,7 @@ import tarfile
 import tempfile
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -80,6 +80,8 @@ PENDING_EXIT = 75
 # `reprojob run` exits 2 when it fails after writing the manifest (`post_run_error`).
 POST_RUN_ERROR_EXIT = 2
 RECEIPT_VERSION = 2
+# Written to --out by a collect of a failed kernel; the next collect may replace it.
+KERNEL_LOG = "kaggle-log.txt"
 _RUNTIME_FILES = ("__init__.py", "config.py", "run.py")
 _OWNER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,40}$")
 _COMMIT_HEX = re.compile(r"^[0-9a-f]{40}$")
@@ -550,6 +552,26 @@ def bundle(
     return data, info
 
 
+def _check_build_dir(out: Path, kernel_id: str, code_file: str) -> None:
+    """Refuse ``out`` if a build of ``kernel_id`` there would touch or join other files."""
+    if out.exists() and not out.is_dir():
+        raise JobError(f"output path {out} is not a directory")
+    entries = {p.name: p for p in out.iterdir()} if out.exists() else {}
+    if not entries:
+        return
+    meta: Any = None
+    if entries.keys() == {"kernel-metadata.json", code_file} and all(
+        p.is_file() and not p.is_symlink() for p in entries.values()
+    ):
+        with suppress(OSError, ValueError):
+            meta = json.loads(entries["kernel-metadata.json"].read_text(encoding="utf-8"))
+    if not isinstance(meta, dict) or meta.get("id") != kernel_id:
+        raise JobError(
+            f"output directory {out} is not empty and is not an earlier build of {kernel_id}; "
+            "choose a fresh --out"
+        )
+
+
 def _write_kernel(
     job: str,
     owner: str,
@@ -576,8 +598,9 @@ def _write_kernel(
         settings=settings,
         reprojob_version=info["reprojob_version"],
     )
-    out.mkdir(parents=True, exist_ok=True)
     code_file = f"{slug.replace('-', '_')}.py"
+    _check_build_dir(out, kernel_id, code_file)
+    out.mkdir(parents=True, exist_ok=True)
     (out / code_file).write_text(
         BOOTSTRAP.format(
             commit=info["git_commit"],
@@ -630,19 +653,49 @@ def build(
     return _write_kernel(job, owner, out, root, config=config, jobs_dir=jobs_dir)
 
 
-def _write_receipt_atomically(path: Path, receipt: dict[str, Any]) -> None:
-    if path.is_symlink() or (path.exists() and path.is_dir()):
-        raise JobError(f"unsafe submit receipt path {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _own_receipt_path(path: Path, data: bytes) -> Path:
+    """Return the path beside ``path`` that belongs to the receipt in ``data`` alone."""
+    try:
+        own_id = json.loads(data)["submission_id"]
+    except (ValueError, KeyError, TypeError):
+        own_id = None
+    if not isinstance(own_id, str) or not _SUBMISSION_ID.fullmatch(own_id):
+        own_id = hashlib.sha256(data).hexdigest()[:32]
+    return path.with_name(f"{path.stem}.{own_id}{path.suffix}")
+
+
+def _write_receipt_atomically(path: Path, data: bytes) -> None:
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(receipt, indent=1, sort_keys=True) + "\n")
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         os.replace(tmp_path, path)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
+
+
+def _prepare_receipt_path(path: Path) -> None:
+    """Check ``path`` before a push, and keep a receipt that is already there under its own name."""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise JobError(f"unsafe submit receipt path {path}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            earlier = path.read_bytes()
+            _write_receipt_atomically(_own_receipt_path(path, earlier), earlier)
+    except OSError as exc:
+        raise JobError(f"cannot use submit receipt path {path}: {exc}") from exc
+
+
+def _save_receipt(path: Path, receipt: dict[str, Any]) -> Path:
+    """Write ``receipt`` under its own name, then to ``path`` as the latest one; return the former."""
+    data = (json.dumps(receipt, indent=1, sort_keys=True) + "\n").encode("utf-8")
+    own = _own_receipt_path(path, data)
+    _write_receipt_atomically(own, data)
+    _write_receipt_atomically(path, data)
+    return own
 
 
 def _load_submit_receipt(
@@ -728,7 +781,14 @@ def submit(
     jobs_dir: Path | None = None,
     receipt_path: Path | None = None,
 ) -> int:
-    """Build and push the Kaggle kernel for ``job`` using ``client`` and write a submit receipt."""
+    """Build and push the Kaggle kernel for ``job`` using ``client`` and write a submit receipt.
+
+    The receipt goes to ``receipt_path`` (by default ``out/kaggle/receipts/<job>.json``), which
+    always holds the latest one, and to a file beside it named after the submission ID, which no
+    later submit replaces.
+    """
+    rpath = receipt_path if receipt_path is not None else default_receipt_path(root, job)
+    _prepare_receipt_path(rpath)
     submission_id = uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix="reprojob-kaggle-") as tmp:
         info = _write_kernel(
@@ -747,7 +807,6 @@ def submit(
         print("kaggle push failed: provider returned an invalid kernel version", file=sys.stderr)
         return 1
 
-    rpath = receipt_path if receipt_path is not None else default_receipt_path(root, job)
     receipt = {
         "receipt_version": RECEIPT_VERSION,
         "submission_id": submission_id,
@@ -763,7 +822,7 @@ def submit(
         "reprojob_version": info["reprojob_version"],
         "submitted_utc": utc_now(),
     }
-    _write_receipt_atomically(rpath, receipt)
+    own_path = _save_receipt(rpath, receipt)
 
     print(
         json.dumps(
@@ -779,6 +838,7 @@ def submit(
                 "bundle_bytes": info["bundle_bytes"],
                 "uncommitted_changes": info["uncommitted_changes"],
                 "receipt": str(rpath),
+                "receipt_copy": str(own_path),
             },
             indent=1,
         )
@@ -1063,6 +1123,21 @@ def _tree_has_symlink(root: Path) -> bool:
     return False
 
 
+def _collect_dir_problem(out: Path) -> str | None:
+    """Return why ``collect`` cannot use ``out``, or ``None``.
+
+    The log that an earlier collect of a failed kernel left there does not count.
+    """
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        return f"output path {out} is not a directory"
+    if not out.exists():
+        return None
+    for path in out.iterdir():
+        if path.name != KERNEL_LOG or path.is_symlink() or not path.is_file():
+            return f"output directory {out} is not empty"
+    return None
+
+
 def collect(
     job: str,
     client: KaggleClient,
@@ -1121,15 +1196,15 @@ def collect(
     if state in {"queued", "running", "new_script"}:
         print(f"{active_ref}: {state}; collect again later")
         return PENDING_EXIT
+    dir_problem = _collect_dir_problem(out)
     if state != "complete":
-        if out.is_symlink() or (out.exists() and not out.is_dir()):
-            print(f"collect: unsafe output path {out}", file=sys.stderr)
-            return 1
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "kaggle-log.txt").write_text(client.logs(active_ref), encoding="utf-8")
+        log_note = f"log not saved: {dir_problem}"
+        if dir_problem is None:
+            out.mkdir(parents=True, exist_ok=True)
+            (out / KERNEL_LOG).write_text(client.logs(active_ref), encoding="utf-8")
+            log_note = f"log in {out / KERNEL_LOG}"
         print(
-            f"{active_ref}: {state}{': ' + message if message else ''} "
-            f"(log in {out / 'kaggle-log.txt'})",
+            f"{active_ref}: {state}{': ' + message if message else ''} ({log_note})",
             file=sys.stderr,
         )
         return 1
@@ -1142,11 +1217,8 @@ def collect(
         )
         return 1
 
-    if out.is_symlink() or (out.exists() and not out.is_dir()):
-        print(f"collect: output path {out} is not a directory", file=sys.stderr)
-        return 1
-    if out.exists() and any(out.iterdir()):
-        print(f"collect: output directory {out} is not empty", file=sys.stderr)
+    if dir_problem is not None:
+        print(f"collect: {dir_problem}", file=sys.stderr)
         return 1
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -1169,6 +1241,7 @@ def collect(
         if not verified_ok:
             return 1
         if out.exists():
+            (out / KERNEL_LOG).unlink(missing_ok=True)
             out.rmdir()
         staging.rename(out)
         return rc

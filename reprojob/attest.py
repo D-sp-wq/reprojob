@@ -22,7 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from reprojob.run import MISMATCH_EXIT
-from reprojob.verify import VerifyError, unenforced_problems, verify_run_dir
+from reprojob.verify import (
+    POST_RUN_ERROR_EXIT,
+    VerifyError,
+    unenforced_problems,
+    verify_run_dir,
+)
 
 INTOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 PREDICATE_TYPE = "https://github.com/javadzareei/reprojob/blob/main/docs/attestation.md#v1"
@@ -43,6 +48,10 @@ class AttestError(Exception):
     """Raised when an attestation cannot be written safely."""
 
 
+class PostRunError(AttestError):
+    """Raised when refusing to attest a run that recorded a ``post_run_error``."""
+
+
 def _canonical_sha256(obj: Any) -> str:
     encoded = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -58,6 +67,33 @@ def _sanitize_environment(env: dict[str, Any], *, include_host_env: bool) -> dic
     if "job_python_env" in env:
         cleaned["job_python_env_sha256"] = _canonical_sha256(env["job_python_env"])
     return cleaned
+
+
+def _sanitize_manifest(manifest: dict[str, Any], *, include_host_env: bool) -> dict[str, Any]:
+    predicate = dict(manifest)
+    env = manifest["environment"]
+    predicate["environment"] = _sanitize_environment(env, include_host_env=include_host_env)
+    if not include_host_env:
+        if isinstance(predicate.get("command"), list):
+            host_python = env.get("interpreter")
+            if isinstance(host_python, str) and host_python:
+                predicate["command"] = [
+                    "{python}" if part == host_python else part for part in predicate["command"]
+                ]
+        if isinstance(predicate.get("result_symlinks"), list):
+            redacted_symlinks = []
+            for entry in predicate["result_symlinks"]:
+                if isinstance(entry, dict) and "target" in entry:
+                    cleaned = {k: v for k, v in entry.items() if k != "target"}
+                    cleaned["target_sha256"] = _canonical_sha256(entry["target"])
+                    redacted_symlinks.append(cleaned)
+                else:
+                    redacted_symlinks.append(entry)
+            predicate["result_symlinks"] = redacted_symlinks
+        if isinstance(predicate.get("post_run_error"), str):
+            error_text = predicate.pop("post_run_error")
+            predicate["post_run_error_sha256"] = _canonical_sha256(error_text)
+    return predicate
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any], root_resolved: Path) -> None:
@@ -87,13 +123,15 @@ def build_attestation(
     """Verify ``out_dir`` and construct ``(statement, warnings, strict_failed)``."""
     verified = verify_run_dir(out_dir)
     manifest = verified["manifest"]
+    post_run_error = manifest.get("post_run_error")
+    if isinstance(post_run_error, str):
+        raise PostRunError(f"the run failed after the job ended: {post_run_error}")
     env = manifest["environment"]
     problems = unenforced_problems(manifest, env)
     if strict and problems:
         return {}, problems, True
 
-    predicate = dict(manifest)
-    predicate["environment"] = _sanitize_environment(env, include_host_env=include_host_env)
+    predicate = _sanitize_manifest(manifest, include_host_env=include_host_env)
     predicate["manifest_sha256"] = verified["manifest_sha256"]
 
     subjects = sorted(verified["subjects"], key=lambda item: item["name"])
@@ -121,6 +159,9 @@ def attest_run(
     except VerifyError as exc:
         print(f"attest: verification failed: {exc}", file=sys.stderr)
         return 1
+    except PostRunError as exc:
+        print(f"attest: refusing to attest: {exc}", file=sys.stderr)
+        return POST_RUN_ERROR_EXIT
 
     for problem in problems:
         print(f"verify: warning: {problem}", file=sys.stderr)

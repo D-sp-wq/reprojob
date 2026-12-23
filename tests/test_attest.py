@@ -124,6 +124,55 @@ class AttestTests(unittest.TestCase):
             self.assertEqual(attest_mod.main([str(mismatch), "--strict"]), 3)
         self.assertFalse((mismatch / attest_mod.STATEMENT_FILE).exists())
 
+        post_err = _build_run_dir(
+            self.tmp,
+            "post-err",
+            manifest_overrides={"post_run_error": "recording the results failed: /home/alice/disk"},
+        )
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(attest_mod.main([str(post_err)]), 2)
+        self.assertIn("refusing to attest", err.getvalue())
+        self.assertFalse((post_err / attest_mod.STATEMENT_FILE).exists())
+        self.assertFalse((post_err / attest_mod.PREDICATE_FILE).exists())
+
+    def test_default_predicate_leaves_no_host_paths_in_command_or_symlinks(self) -> None:
+        """Default predicate omits host paths in interpreter, command, and result_symlinks."""
+        run_dir = _build_run_dir(self.tmp, "host-paths")
+        m_path = run_dir / "manifest.json"
+        m = json.loads(m_path.read_text(encoding="utf-8"))
+        m["environment"]["interpreter"] = "/home/alice/venv/bin/python"
+        m["environment"]["platform"] = "Linux-6.8-alice"
+        m["environment"]["codespace"] = "alice-space"
+        m["command"] = ["/home/alice/venv/bin/python", "job.py", "--flag"]
+        m["result_symlinks"] = [
+            {"path": "toy/sub/out.lnk", "target": "/home/alice/secret/data.txt", "status": "new"}
+        ]
+        m_path.write_text(json.dumps(m, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(attest_mod.main([str(run_dir)]), 0)
+
+        stmt_text = (run_dir / attest_mod.STATEMENT_FILE).read_text(encoding="utf-8")
+        pred_text = (run_dir / attest_mod.PREDICATE_FILE).read_text(encoding="utf-8")
+        self.assertNotIn("/home/alice", stmt_text)
+        self.assertNotIn("/home/alice", pred_text)
+        self.assertNotIn("alice-space", pred_text)
+
+        pred = json.loads(pred_text)
+        self.assertEqual(pred["command"], ["{python}", "job.py", "--flag"])
+        self.assertEqual(pred["result_symlinks"][0]["path"], "toy/sub/out.lnk")
+        self.assertNotIn("target", pred["result_symlinks"][0])
+        self.assertRegex(pred["result_symlinks"][0]["target_sha256"], r"^[0-9a-f]{64}$")
+
+        # --include-host-env keeps raw command, interpreter, and symlink targets
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(attest_mod.main([str(run_dir), "--include-host-env"]), 0)
+        full_pred = json.loads((run_dir / attest_mod.PREDICATE_FILE).read_text(encoding="utf-8"))
+        self.assertEqual(full_pred["command"][0], "/home/alice/venv/bin/python")
+        self.assertEqual(full_pred["environment"]["interpreter"], "/home/alice/venv/bin/python")
+        self.assertEqual(full_pred["result_symlinks"][0]["target"], "/home/alice/secret/data.txt")
+
     def test_attest_refuses_symlinked_output_path(self) -> None:
         """Attest refuses to overwrite a symlinked attestation output file."""
         run_dir = _build_run_dir(self.tmp, "sym-out")
@@ -142,8 +191,11 @@ class AttestTests(unittest.TestCase):
             self.assertEqual(attest_mod.main([str(run_dir)]), 1)
 
     def test_compute_workflow_pins_actions_attest_and_permissions(self) -> None:
-        """Example compute workflow runs reprojob attest and pins actions/attest by SHA."""
+        """Example compute workflow opts into attestation signing and pins actions/attest."""
         wf = (REPO / "examples" / "workflows" / "compute.yml").read_text(encoding="utf-8")
+        self.assertIn("attest:", wf)
+        self.assertIn("default: false", wf)
+        self.assertIn("inputs.attest &&", wf)
         self.assertIn('reprojob attest "$OUT_DIR"', wf)
         self.assertIn("id-token: write", wf)
         self.assertIn("attestations: write", wf)

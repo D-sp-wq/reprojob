@@ -54,6 +54,9 @@ def load_manifest(target: Path) -> tuple[Path, dict[str, Any]]:
         or not isinstance(data["exit_code"], int)
     ):
         raise DiffError(f"{path}: not a valid reprojob manifest (missing integer exit_code)")
+    stdout_sha = data.get("stdout_sha256")
+    if not isinstance(stdout_sha, str) or not stdout_sha:
+        raise DiffError(f"{path}: not a valid reprojob manifest (missing stdout_sha256)")
     return path, data
 
 

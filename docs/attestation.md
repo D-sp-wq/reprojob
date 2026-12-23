@@ -14,7 +14,7 @@ https://github.com/javadzareei/reprojob/blob/main/docs/attestation.md#v1
 
 ### Output Files
 
-Running `reprojob attest <out-dir>` first runs all `reprojob verify` checks (and refuses to write anything if verification fails, or under `--strict` if lock/exact-check warnings are present). When verification passes, it writes two deterministic UTF-8 JSON files (sorted keys, sorted subjects, no extra timestamps):
+Running `reprojob attest <out-dir>` first runs all `reprojob verify` checks (and refuses to write anything if verification fails, if `manifest.json` records a `post_run_error`, or under `--strict` if lock/exact-check warnings are present). When verification passes, it writes two deterministic UTF-8 JSON files (sorted keys, sorted subjects, no extra timestamps):
 
 - `<out-dir>/attestation.intoto.json`:
   - `_type`: `"https://in-toto.io/Statement/v1"`
@@ -25,13 +25,23 @@ Running `reprojob attest <out-dir>` first runs all `reprojob verify` checks (and
 
 ### Privacy and Redaction
 
-Because public artifact attestations expose their predicate payload, `reprojob attest` leaves host details (`interpreter`, `platform`, `machine`, `cpus`, `cpu_model`, `mem_total_mb`, `codespace`) and recorded environment variable values (`job_python_env`) out of `predicate.environment` by default, replacing them with canonical SHA-256 digests (`host_details_sha256` and `job_python_env_sha256`). Pass `--include-host-env` when you intentionally want the full unredacted `environment` object in the predicate.
+Because public artifact attestations expose their predicate payload, `reprojob attest` leaves host details and recorded values out of the predicate by default:
+
+- `environment` host fields (`interpreter`, `platform`, `machine`, `cpus`, `cpu_model`, `mem_total_mb`, `codespace`) are replaced with `host_details_sha256`.
+- `environment.job_python_env` is replaced with `job_python_env_sha256`.
+- `command` entries matching `environment.interpreter` are replaced with `"{python}"`.
+- `result_symlinks[].target` entries are replaced with `target_sha256`.
+- `job_spec.env` comes from the committed job specification file and is published as-is (never store secrets in job `env`).
+
+Pass `--include-host-env` when you intentionally want the full unredacted host details, `command`, `result_symlinks` targets, and `job_python_env` values in the predicate.
 
 ## Signing in GitHub Actions
 
-[examples/workflows/compute.yml](../examples/workflows/compute.yml) demonstrates how to sign outputs after `reprojob run` on GitHub-hosted or self-hosted runners using `actions/attest` (pinned by commit SHA) with job-level `id-token: write` and `attestations: write` permissions.
+[examples/workflows/compute.yml](../examples/workflows/compute.yml) demonstrates how to opt in (`attest: true`) to signing outputs after `reprojob run` on GitHub-hosted or self-hosted runners using `actions/attest` (pinned by commit SHA) with job-level `id-token: write` and `attestations: write` permissions.
 
-GitHub Artifact Attestations are free for public repositories; availability for private repositories depends on your GitHub plan (see [GitHub's artifact attestations documentation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds)).
+With `subject-path`, `actions/attest` records only the base file name (for example `summary.csv`) while `attestation.intoto.json` records `results/summary.csv`; `gh attestation verify` compares the file's SHA-256 digest, so verification works either way.
+
+GitHub Artifact Attestations are free for public repositories; in private repositories they are available only on GitHub Enterprise Cloud (see [GitHub's artifact attestations documentation](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)).
 
 ## Verifying a Downloaded Result
 
