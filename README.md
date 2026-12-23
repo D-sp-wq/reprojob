@@ -7,6 +7,10 @@
 
 Run a job, get a manifest that proves what ran: hashes of inputs, outputs and environment. Jobs run locally, on a GitHub Actions runner, or offloaded to a free private Kaggle kernel, with no runtime dependencies outside the Python standard library.
 
+![Terminal recording: reprojob runs the smoke job and its manifest shows the exit code, the stdout check and SHA-256 hashes of inputs and results](https://raw.githubusercontent.com/javadzareei/reprojob/main/docs/demo/quickstart.gif)
+
+<sub>A real run of the offline quick start on the repository's synthetic example data. To redraw it after a change, run `vhs docs/demo/quickstart.tape` from the repository root ([VHS](https://github.com/charmbracelet/vhs)).</sub>
+
 ## Why reprojob?
 
 Heavy research scripts and data pipelines frequently outgrow free CI minutes or drift silently across machines. `reprojob` packages each job as a small declarative JSON file and runs it in an isolated working copy with:
