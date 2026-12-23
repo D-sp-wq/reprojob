@@ -108,7 +108,7 @@ Run `reprojob --version` to print the installed version, or `reprojob <subcomman
 | Command | Flags | Purpose |
 |---|---|---|
 | `reprojob --version` | — | Print the installed `reprojob` version and exit |
-| `reprojob run [JOB]` | `--list`, `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--out DIR`, `--keep-work`, `--data-mode {symlink,hardlink,copy}` | List or execute a named compute job in an isolated working copy (default `--out`: `<root>/out/compute/<job>-<utc>-<id>`) |
+| `reprojob run [JOB]` | `--list`, `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--out DIR`, `--keep-work`, `--data-mode {symlink,hardlink,copy}`, `--strict` | List or execute a named compute job in an isolated working copy (default `--out`: `<root>/out/compute/<job>-<utc>-<id>`); with `--strict` a run that cannot show it matched `[lock]` exits `4` |
 | `reprojob fetch JOB` | `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--remote NAME` | Fetch a job's configured Git data branches by resolved commit SHA and write content inventories under `<data_dir>/.reprojob-inventories/` |
 | `reprojob kaggle build JOB` | `--owner USER` (req), `--out DIR` (req), `--root DIR`, `--jobs-dir DIR`, `--config FILE` | Build a deterministic offline Kaggle kernel folder from committed `HEAD` |
 | `reprojob kaggle submit JOB` | `--root DIR`, `--jobs-dir DIR`, `--config FILE`, `--receipt FILE` | Build and push a private Kaggle kernel and save a submit receipt (default `out/kaggle/receipts/<job>.json`, with a copy per submission beside it) |
@@ -193,6 +193,7 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 | `1` | Verification failure (`kaggle verify`, `publish verify`) or Kaggle/publish runtime error |
 | `2` | Invalid CLI usage, bad job spec or config, missing configured lockfile, symlinked/unsafe inputs, non-empty `--out` directory, or Git error; also a run that failed after the job ended (`post_run_error` in `manifest.json`, which `kaggle collect/verify` report the same way) |
 | `3` | Job exited `0`, but `expect_stdout` or `expect_sha256` differed under a matching lock (`exact_checks_enforced: true`); with `kaggle collect/verify --strict`, also when the kernel did not match the lock or exact checks differed without being enforced |
+| `4` | With `reprojob run --strict`: the job exited `0`, but no `lock.file` is configured, the interpreter could not be probed, or the Python prefix, the implementation or a checked package version differs from the lock. `strict_lock_problems` in `manifest.json` lists what differed. The job's own failure, a timeout and `2` come first |
 | `75` | Kaggle kernel is still queued or running (`EX_TEMPFAIL` — run `reprojob kaggle collect` again later) |
 | `124` | Job exceeded `timeout_minutes` (kills the job's process group on POSIX) |
 | *other* | The compute job's own non-zero exit code (or `126`/`127` if `command[0]` cannot be executed); a job killed by signal N exits `128 + N` (for example `137` for `SIGKILL`) and `manifest.json` records N in `signal` |
@@ -213,6 +214,7 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 ## Troubleshooting
 
 - **`matches_lock: false` and `exact_checks_enforced: false`**: Your Python prefix, implementation, or checked package versions differ from `[lock]`. `reprojob` still runs the job and records exact-check outcomes in `manifest.json`, without failing with exit `3`. Inspect `manifest.json["environment"]` to see which version differed.
+- **Exit code `4` (`strict lock check failed: ...`)**: You ran `reprojob run --strict`, and the run cannot show that it used the locked runtime. The words after the colon, also in `manifest.json["strict_lock_problems"]`, say why: `no_lock_file`, `interpreter_probe_failed`, `python`, `implementation`, `no_checked_packages` or `package:<name>`. The Python version is compared only when `lock.python_prefix` is set.
 - **Exit code `3` (`output differs from expect_stdout or expect_sha256`)**: Your runtime matches the lock (or no lock is configured), so exact checks are enforced. Compare `<out>/stdout.txt` against `expect_stdout` and inspect `manifest.json["expected_sha256"]`.
 - **`verify: warning: ...` on `reprojob kaggle collect` or `verify`**: The job exited `0`, but the kernel did not match the lock, or `expect_stdout` / `expect_sha256` differed without being enforced. A Kaggle container rarely matches a local lock, so this is a warning by default; pass `--strict` to make it exit `3`.
 - **Exit code `75` on `reprojob kaggle collect`**: Normal — the Kaggle kernel is still `queued`, `running`, or `new_script`. Wait and re-run `collect` later (the [example compute workflow](examples/workflows/compute.yml) collects using the `submit_run_id` of the workflow run that saved the receipt and treats `75` as a non-fatal notice).
