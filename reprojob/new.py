@@ -20,7 +20,7 @@ from reprojob.run import (
     PYTHON_NAME,
     JobError,
     parse_job_bytes,
-    resolve_jobs_dir,
+    validate_relpath,
 )
 
 # Canonical key order of a written job file (the five required keys).
@@ -238,9 +238,12 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(text)
             return 0
         assert cfg is not None
-        directory = resolve_jobs_dir(root, cfg, args.jobs_dir)
-        if not directory.resolve().is_relative_to(root):
-            raise JobError(f"jobs directory {directory} is outside the repository {root}")
+        rel_jobs = (
+            validate_relpath(args.jobs_dir.as_posix(), "jobs_dir")
+            if args.jobs_dir is not None
+            else cfg.jobs_dir
+        )
+        directory = root / rel_jobs
         target = directory / f"{args.job}.json"
         if not target.resolve().is_relative_to(root):
             raise JobError(f"{target} is outside the repository {root}")
