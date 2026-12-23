@@ -58,6 +58,7 @@ Every `reprojob run` writes `<out>/manifest.json` (`manifest_version: 1`) togeth
 - Environment: `interpreter` (the Python the lock probe ran), `python`, `implementation`, `packages`, `lock_file`, `lock_file_sha256`, `lock_python_prefix`, `lock_packages`, `matches_lock`, `platform`, `machine`, `cpus`, `cpu_model`, `mem_total_mb`, `backend`, `github_run`, `codespace`, `job_python_env` (the job's `PYTHONPATH` and `PYTHONHASHSEED`, `null` when unset)
 - Integrity: `inputs` (`files`, `directories`, `sha256_of_listing`, `digests`), `results` (`path`, `sha256`, `bytes`, `status`; a file whose only change is its execute bit counts as `changed`), `result_symlinks` (`path`, `target`, `status` for symlinks the job left in `work/`; they are recorded, never followed or copied), `result_directories` (new directories), `results_excluded`, `removed_inputs` (files and directories), `stdout_sha256`, `stderr_sha256`
 - Exact checks: `stdout_matches_expected`, `expected_sha256`, `expected_sha256_all_ok`, `exact_checks_enforced`
+- Strict mode: `strict` (whether `--strict` was passed) and `strict_lock_problems` (`null` without `--strict`, and also when recording the results failed (`post_run_error`); otherwise the list of reasons the run cannot show it matched the lock, empty when it did)
 
 ## Lock-Aware Exact Checks
 
@@ -67,6 +68,7 @@ Byte-exact reproducibility checks (`expect_stdout` and `expect_sha256`) are sens
 - **Probe**: `python`, `implementation` and `packages` come from the job's own Python (`command[0]` when it names a Python such as `python3` or `.venv/bin/python`, otherwise reprojob's interpreter), run with the job's environment in its `workdir`, so `PYTHONPATH`, user site-packages and virtual environments count as they do for the job.
 - If `environment.matches_lock` is `True` (or `None` when no lock check is configured), `exact_checks_enforced` is `True` and a mismatch changes exit code `0` to `3`.
 - If `environment.matches_lock` is `False` (for example, inside a Kaggle container with a different Python or library version), `exact_checks_enforced` is `False`: mismatches are still recorded in `manifest.json`, but exit code `0` is preserved.
+- `reprojob run --strict` (for CI) turns a job's exit `0`, or `3`, into `4` when no lock file is configured, `command[0]` is not a Python (`interpreter_unknown`: the probe would only see reprojob's own interpreter), or the runtime differs from the lock, and lists the reasons in `strict_lock_problems`. A job's own non-zero exit, a timeout and a post-run error keep their codes.
 
 ## Data Branch Lifecycle (`fetch` and `mount_data`)
 

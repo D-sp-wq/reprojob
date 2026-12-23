@@ -30,6 +30,8 @@ Exit status:
     - ``0``: job succeeded and all enforced exact checks passed.
     - ``2``: invalid job specification, configuration, or CLI arguments.
     - ``3``: job exited 0, but ``expect_stdout`` or ``expect_sha256`` differed under a matching lock.
+    - ``4``: with ``--strict``, job exited 0, but no lock file is configured or the runtime does not
+      match it (``strict_lock_problems`` in the manifest says what differed).
     - ``124``: job exceeded its timeout.
     - Otherwise: the job's own exit code.
 """
@@ -79,6 +81,7 @@ COMMIT_MARKER = ".reprojob-commit"
 INVENTORY_DIR = ".reprojob-inventories"
 TIMEOUT_EXIT = 124
 MISMATCH_EXIT = 3
+STRICT_LOCK_EXIT = 4
 MANIFEST_VERSION = 1
 # Most bytes kept in each of stdout.txt and stderr.txt.
 MAX_LOG_BYTES = 256 * 1024 * 1024
@@ -1091,6 +1094,42 @@ def environment(
     }
 
 
+def strict_lock_problems(
+    env_info: dict[str, Any], lock_config: LockConfig, command: list[str] | None = None
+) -> list[str]:
+    """Return why ``env_info`` does not prove a run matched its lock; empty when it does.
+
+    Used by ``reprojob run --strict``. Each entry is one stable word, so CI can read it:
+    ``no_lock_file``, ``interpreter_unknown``, ``interpreter_probe_failed``, ``python``,
+    ``implementation``, ``no_checked_packages`` or ``package:<name>``. Without
+    ``lock.python_prefix`` the Python version itself is not compared, only the implementation.
+    ``interpreter_unknown`` means ``command[0]`` is neither ``{python}`` nor a Python (a shell,
+    ``uv``, ``make``, a script), so the probe could only look at reprojob's own interpreter.
+    """
+    problems: list[str] = []
+    if lock_config.file is None:
+        problems.append("no_lock_file")
+    if command and command[0] != "{python}" and not PYTHON_NAME.match(Path(command[0]).name):
+        problems.append("interpreter_unknown")
+    if env_info.get("python") is None:
+        problems.append("interpreter_probe_failed")
+        return problems
+    prefix = lock_config.python_prefix
+    if prefix is not None and not env_info["python"].startswith(prefix):
+        problems.append("python")
+    if env_info.get("implementation") != lock_config.implementation:
+        problems.append("implementation")
+    if lock_config.file is not None:
+        expected = env_info.get("lock_packages") or {}
+        if not expected:
+            problems.append("no_checked_packages")
+        got = env_info.get("packages") or {}
+        for name in sorted(expected):
+            if expected[name] is None or got.get(name) != expected[name]:
+                problems.append(f"package:{name}")
+    return problems
+
+
 def resolve_jobs_dir(
     root: Path,
     config: ReprojobConfig,
@@ -1325,11 +1364,14 @@ def run(
     jobs_dir: Path | None = None,
     data_mode: str | None = None,
     max_log_bytes: int = MAX_LOG_BYTES,
+    strict: bool = False,
 ) -> int:
     """Execute job ``name`` from ``root``, writing results and ``manifest.json`` to ``out``.
 
     ``timeout_seconds`` overrides ``timeout_minutes`` (intended for tests). ``stdout.txt`` and
-    ``stderr.txt`` each keep at most ``max_log_bytes`` bytes.
+    ``stderr.txt`` each keep at most ``max_log_bytes`` bytes. With ``strict``, a job that exited
+    0 ends with ``STRICT_LOCK_EXIT`` when no lock file is configured or the runtime differs from
+    it; the job's own failure, a timeout and an error after the run keep their codes.
     """
     if timeout_seconds is not None and timeout_seconds < 0:
         raise JobError("timeout_seconds must be non-negative")
@@ -1445,10 +1487,13 @@ def run(
         "signal": killed_by,
         "timed_out": timed_out,
         "output_truncated": truncated,
+        "strict": strict,
+        "strict_lock_problems": None,
     }
     results: list[dict[str, Any]] = []
     result_symlinks: list[dict[str, str]] = []
     exact_ok = True
+    strict_failed = False
     try:
         mounted_paths = {f"{data_dir}/{branch}" for branch in spec["data_branches"]}
         after_dirs: set[str] = set()
@@ -1515,8 +1560,13 @@ def run(
                     got = sha256_file(candidate)
             sums[rel] = {"expected": h, "got": got, "ok": got == h}
         exact_ok = stdout_ok is not False and all(c["ok"] for c in sums.values())
+        job_exited_zero = code == 0 and not timed_out
         if code == 0 and enforce and not exact_ok:
             code = MISMATCH_EXIT
+        problems = strict_lock_problems(env_info, lock_cfg, spec["command"]) if strict else None
+        if problems and job_exited_zero:
+            code = STRICT_LOCK_EXIT
+            strict_failed = True
         manifest.update(
             {
                 "exit_code": code,
@@ -1537,6 +1587,7 @@ def run(
                 "expected_sha256": sums,
                 "expected_sha256_all_ok": all(c["ok"] for c in sums.values()) if sums else None,
                 "exact_checks_enforced": enforce,
+                "strict_lock_problems": problems,
                 "removed_inputs": removed,
                 "stdout_sha256": sha256_file(out / "stdout.txt"),
                 "stderr_sha256": sha256_file(out / "stderr.txt"),
@@ -1556,6 +1607,8 @@ def run(
         raise JobError(f"{post_error} (job exit {code}; manifest kept at {manifest_path})")
     if timed_out:
         note = " (timed out)"
+    elif strict_failed:
+        note = f" (strict lock check failed: {', '.join(manifest['strict_lock_problems'])})"
     elif code == MISMATCH_EXIT:
         note = " (output differs from expect_stdout or expect_sha256)"
     elif exact_ok:
@@ -1604,6 +1657,12 @@ def main(argv: list[str] | None = None) -> int:
         choices=VALID_DATA_MODES,
         help="how to expose fetched data branches (default from config: symlink)",
     )
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help=f"exit {STRICT_LOCK_EXIT} when the job exited 0 but no lock file is configured, or the "
+        "Python, its implementation or a locked package version differs from the lock",
+    )
     ap.add_argument("--list", action="store_true", help="list available jobs and exit")
     args = ap.parse_args(argv)
 
@@ -1640,6 +1699,7 @@ def main(argv: list[str] | None = None) -> int:
                 config=cfg,
                 jobs_dir=args.jobs_dir,
                 data_mode=args.data_mode,
+                strict=args.strict,
             )
         except JobError:
             if created_default_out and out.exists() and not any(out.iterdir()):
