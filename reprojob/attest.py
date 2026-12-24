@@ -74,12 +74,16 @@ def _sanitize_manifest(manifest: dict[str, Any], *, include_host_env: bool) -> d
     env = manifest["environment"]
     predicate["environment"] = _sanitize_environment(env, include_host_env=include_host_env)
     if not include_host_env:
-        if isinstance(predicate.get("command"), list):
-            host_python = env.get("interpreter")
-            if isinstance(host_python, str) and host_python:
-                predicate["command"] = [
-                    "{python}" if part == host_python else part for part in predicate["command"]
-                ]
+        if "command" in predicate:
+            # Publish the command as the job file has it, with "{python}" instead of the path that it
+            # stood for. Without a job file's command, a hash is all that is safe to show.
+            command = predicate.pop("command")
+            spec = predicate.get("job_spec")
+            spec_command = spec.get("command") if isinstance(spec, dict) else None
+            if isinstance(spec_command, list):
+                predicate["command"] = list(spec_command)
+            else:
+                predicate["command_sha256"] = _canonical_sha256(command)
         if isinstance(predicate.get("result_symlinks"), list):
             redacted_symlinks = []
             for entry in predicate["result_symlinks"]:
