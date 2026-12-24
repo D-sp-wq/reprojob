@@ -13,7 +13,8 @@ Checks:
 Exit status:
     - ``0``: run directory verified against ``manifest.json``.
     - ``1``: verification failed (missing, unsafe, tampered, or unlisted files).
-    - ``2``: invalid CLI usage, or the manifest records a ``post_run_error``.
+    - ``2``: invalid CLI usage, or the manifest records a ``post_run_error`` or a
+      ``launch_error`` (the job's command could not be started).
     - ``3``: with ``--strict``, verification succeeded but ``manifest.json`` records a lock
       mismatch or exact checks that differed without being enforced.
 """
@@ -116,7 +117,26 @@ def _load_and_validate_manifest(run_dir: Path, run_resolved: Path) -> tuple[dict
     post_run_error = manifest.get("post_run_error")
     if post_run_error is not None and not isinstance(post_run_error, str):
         raise VerifyError("manifest.json post_run_error must be a string or null")
+    launch_error = manifest.get("launch_error")
+    if launch_error is not None and not isinstance(launch_error, str):
+        raise VerifyError("manifest.json launch_error must be a string or null")
     return manifest, manifest_sha256
+
+
+def run_failure(manifest: dict[str, Any]) -> str | None:
+    """Say why a verified run counts as failed, or return ``None`` when the job ran.
+
+    A command that could not be started (``launch_error``) and an error after the job ended
+    (``post_run_error``) both fail a run; manifests written before ``launch_error`` existed
+    lack the key.
+    """
+    launch_error = manifest.get("launch_error")
+    if isinstance(launch_error, str):
+        return f"the job's command could not be started: {launch_error}"
+    post_run_error = manifest.get("post_run_error")
+    if isinstance(post_run_error, str):
+        return f"the run failed after the job ended: {post_run_error}"
+    return None
 
 
 def _verify_inputs_listing(manifest: dict[str, Any]) -> bool | None:
@@ -253,13 +273,14 @@ def verify_run(out_dir: Path, *, strict: bool = False, as_json: bool = False) ->
     manifest = verified["manifest"]
     env = manifest["environment"]
     post_run_error = manifest.get("post_run_error")
-    has_post_run_error = isinstance(post_run_error, str)
+    failure = run_failure(manifest)
     problems = unenforced_problems(manifest, env)
     summary = {
-        "verified": not has_post_run_error,
+        "verified": failure is None,
         "job": manifest["job"],
         "exit_code": manifest["exit_code"],
         "timed_out": manifest["timed_out"],
+        "launch_error": manifest.get("launch_error"),
         "wall_seconds": manifest["wall_seconds"],
         "git_commit": manifest["git_commit"],
         "manifest_sha256": verified["manifest_sha256"],
@@ -276,7 +297,7 @@ def verify_run(out_dir: Path, *, strict: bool = False, as_json: bool = False) ->
     }
     if as_json:
         print(json.dumps(summary, indent=1))
-    elif not has_post_run_error:
+    elif failure is None:
         n_res = verified["results"]
         res_label = "1 result" if n_res == 1 else f"{n_res} results"
         parts = [res_label, "stdout and stderr match"]
@@ -286,8 +307,8 @@ def verify_run(out_dir: Path, *, strict: bool = False, as_json: bool = False) ->
 
     for problem in problems:
         print(f"verify: warning: {problem}", file=sys.stderr)
-    if has_post_run_error:
-        print(f"verify: the run failed after the job ended: {post_run_error}", file=sys.stderr)
+    if failure is not None:
+        print(f"verify: {failure}", file=sys.stderr)
         return POST_RUN_ERROR_EXIT
     if strict and problems:
         print("verify: --strict: treating the warnings above as a failed check", file=sys.stderr)

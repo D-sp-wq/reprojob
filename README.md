@@ -214,8 +214,10 @@ See [`examples/reprojob.toml`](examples/reprojob.toml) for a complete template:
 | `3` | Job exited `0`, but `expect_stdout` or `expect_sha256` differed under a matching lock (`exact_checks_enforced: true`); with `--strict` on `verify`, `attest`, or `kaggle collect/verify`, also when the lock did not match or exact checks differed without being enforced |
 | `4` | With `reprojob run --strict`: the job exited `0`, but no `lock.file` is configured, `command[0]` is not a Python, the interpreter could not be probed, or the Python prefix, the implementation or a checked package version differs from the lock. `strict_lock_problems` in `manifest.json` lists what differed. The job's own failure, a timeout and `2` come first |
 | `75` | Kaggle kernel is still queued or running (`EX_TEMPFAIL` — run `reprojob kaggle collect` again later) |
-| `124` | Job exceeded `timeout_minutes` (kills the job's process group on POSIX) |
-| *other* | The compute job's own non-zero exit code (or `126`/`127` if `command[0]` cannot be executed); a job killed by signal N exits `128 + N` (for example `137` for `SIGKILL`) and `manifest.json` records N in `signal` |
+| `124` | Job exceeded `timeout_minutes` (kills the job's process group on POSIX). A job can return `124` itself; `timed_out: true` in `manifest.json` marks a real timeout |
+| `126` | `command[0]` was found but could not be started: no execute permission, not a valid executable (`Exec format error`), or any other reason the system gives except "not found". `launch_error` in `manifest.json` gives the reason; `verify` and `attest` then exit `2`, and `kaggle collect/verify` exit `126` with the reason |
+| `127` | `command[0]` was not found; `launch_error` in `manifest.json` says so, and the commands that read the run treat it as for `126` |
+| *other* | The compute job's own non-zero exit code; a job killed by signal N exits `128 + N` (for example `137` for `SIGKILL`) and `manifest.json` records N in `signal`. A job that returns `126` or `127` itself has `launch_error: null` |
 
 ## Security Notes
 

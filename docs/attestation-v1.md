@@ -10,7 +10,7 @@ GitHub looks attestations up by this address and refuses one that contains `#` o
 
 ## Output Files
 
-Running `reprojob attest <out-dir>` first runs all `reprojob verify` checks (and refuses to write anything if verification fails, if `manifest.json` records a `post_run_error`, or under `--strict` if lock/exact-check warnings are present). When verification passes, it writes two deterministic UTF-8 JSON files (sorted keys, sorted subjects, no extra timestamps):
+Running `reprojob attest <out-dir>` first runs all `reprojob verify` checks (and refuses to write anything if verification fails, if `manifest.json` records a `post_run_error` or a `launch_error`, or under `--strict` if lock/exact-check warnings are present). When verification passes, it writes two deterministic UTF-8 JSON files (sorted keys, sorted subjects, no extra timestamps):
 
 - `<out-dir>/attestation.intoto.json`:
   - `_type`: `"https://in-toto.io/Statement/v1"`
