@@ -15,6 +15,8 @@ Pull requests under review or being revised:
 - [#42](https://github.com/javadzareei/reprojob/pull/42) fix(kaggle): enforce pre-submit expected outputs and record mounted dataset versions (#23)
 - [#54](https://github.com/javadzareei/reprojob/pull/54) ci: move GitHub Actions off deprecated Node.js 20
 - [#79](https://github.com/javadzareei/reprojob/pull/79) feat: add reprojob new to write a job file
+- [#86](https://github.com/javadzareei/reprojob/pull/86) Send SIGTERM with grace period before SIGKILL on timeout (#11)
+- [#87](https://github.com/javadzareei/reprojob/pull/87) Use a predicate type that GitHub can look up
 
 ### Known problems
 
@@ -44,7 +46,7 @@ Larger tasks where outside help is especially welcome.
 Accepted ideas and maintenance work that is not scheduled yet.
 
 - [#9](https://github.com/javadzareei/reprojob/issues/9) Exit codes collide with config errors and the job's own codes
-- [#11](https://github.com/javadzareei/reprojob/issues/11) Timeout kills with SIGKILL and no SIGTERM grace period
+- [#11](https://github.com/javadzareei/reprojob/issues/11) Timeout kills with SIGKILL and no SIGTERM grace period - pull request #86 open
 
 <!-- status:end -->
 
