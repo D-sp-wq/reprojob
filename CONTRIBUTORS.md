@@ -30,3 +30,4 @@ Maintainer: [@javadzareei](https://github.com/javadzareei)
   - [#68](https://github.com/javadzareei/reprojob/pull/68) Record empty directory changes in job manifests
 - [@Margish-sojitra](https://github.com/Margish-sojitra)
   - [#72](https://github.com/javadzareei/reprojob/pull/72) Translate missing huggingface\_hub and publish SDK errors (\#63)
+  - [#75](https://github.com/javadzareei/reprojob/pull/75) Add reprojob verify, attest, diff, and workflow attestation support
