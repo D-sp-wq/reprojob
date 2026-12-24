@@ -250,6 +250,9 @@ class AttestTests(unittest.TestCase):
         )
         for ref in uses:
             self.assertRegex(ref, r"^[\w/-]+@[0-9a-f]{40} # v[0-9.]+$")
+        # Versions before 7 can write outside `path` when the archive is crafted (GHSA-6jrj-vc65-c983),
+        # and the user's code can shape this archive.
+        self.assertGreaterEqual(int(uses[1].split(" # v")[1].split(".")[0]), 7)
 
     def test_compute_workflow_hands_the_whole_run_to_the_signing_job(self) -> None:
         """The signing job downloads the artifact of the compute job, dot files included."""

@@ -171,7 +171,9 @@ jobs:
         run: python -m pip install --quiet "reprojob==0.2.2"
 
       - name: Download the run
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        # The archive comes from the job that runs your code. Use v7.0.0 or newer: older versions
+        # can unpack a crafted archive outside `path` (GHSA-6jrj-vc65-c983).
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: compute-${{ env.JOB }}-${{ env.BACKEND }}-${{ github.run_id }}
           path: ${{ env.RUN_DIR }}

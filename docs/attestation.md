@@ -42,7 +42,7 @@ Pass `--include-host-env` when you intentionally want the full unredacted host d
 1. `run` executes your code with `reprojob run` and uploads the run directory as an artifact. It has read permissions only.
 2. `sign` starts only with `attest: true` and only after `run` has succeeded. It has the permissions `id-token: write` and `attestations: write`, checks out nothing, and starts no program from your repository or from the run. It downloads the artifact, lets `reprojob attest` check every file against `manifest.json` again, and hands the files to `actions/attest` (pinned by commit SHA). The two attestation files are uploaded as a second artifact, `attestation-<job>-<backend>-<run id>`.
 
-Keep the jobs apart when you change the template. Every program in a job with those two permissions can ask GitHub for the workflow's identity and sign a statement of its own with it, so your code must not run there.
+Keep the jobs apart when you change the template. Every program in a job with those two permissions can ask GitHub for the workflow's identity and sign a statement of its own with it, so your code must not run there. For the same reason `sign` needs `actions/download-artifact` v7.0.0 or newer: older versions can write outside the target folder when the archive is crafted ([GHSA-6jrj-vc65-c983](https://github.com/advisories/GHSA-6jrj-vc65-c983)).
 
 `sign` can only check what the artifact holds. With `attest: true` the artifact therefore also includes results whose name starts with a dot; if a file is missing or changed, `reprojob attest` fails and nothing is signed.
 
