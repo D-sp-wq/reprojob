@@ -2,6 +2,9 @@
 
 Subcommands:
     - ``reprojob run``: execute or list named compute jobs.
+    - ``reprojob verify``: verify a local run output directory against ``manifest.json``.
+    - ``reprojob attest``: write a deterministic in-toto v1 attestation statement.
+    - ``reprojob diff``: compare two run manifests or run directories.
     - ``reprojob fetch``: fetch a job's configured Git data branches.
     - ``reprojob kaggle {build,submit,status,collect,verify}``: offline Kaggle kernel lifecycle.
     - ``reprojob publish {verify,hf,kaggle}``: verify and publish private datasets.
@@ -12,10 +15,13 @@ from __future__ import annotations
 import argparse
 import sys
 
-from reprojob import __version__, fetch, kaggle, publish, run
+from reprojob import __version__, attest, diff, fetch, kaggle, publish, run, verify
 
 _DISPATCH = {
     "run": run.main,
+    "verify": verify.main,
+    "attest": attest.main,
+    "diff": diff.main,
     "fetch": fetch.main,
     "kaggle": kaggle.main,
     "publish": publish.main,

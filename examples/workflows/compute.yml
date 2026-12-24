@@ -23,10 +23,14 @@ on:
         description: "kaggle-collect only: optional extra check against the bundle_sha256 from submit"
         required: false
         default: ""
+      attest:
+        description: "actions/self-hosted only: sign results with GitHub Artifact Attestations (needs reprojob >= 0.3.0; public repos or Enterprise Cloud)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: compute-${{ github.ref }}-${{ inputs.job }}-${{ inputs.backend }}
@@ -34,6 +38,11 @@ concurrency:
 
 jobs:
   run:
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
     runs-on: ${{ inputs.backend == 'self-hosted' && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.backend == 'self-hosted' && 1440 || 360 }}
     env:
@@ -69,6 +78,25 @@ jobs:
         env:
           REPROJOB_BACKEND: ${{ env.BACKEND == 'self-hosted' && 'self-hosted' || 'github-actions' }}
         run: reprojob run "$JOB" --out "$OUT_DIR"
+
+      - name: Build attestation statement
+        # Opt-in (`attest: true`): `Install reprojob` uses 0.2.2 (before 0.3.0 adds `attest`),
+        # and private-repo attestations require GitHub Enterprise Cloud:
+        # https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations
+        if: inputs.attest && (env.BACKEND == 'actions' || env.BACKEND == 'self-hosted')
+        shell: bash
+        run: reprojob attest "$OUT_DIR"
+
+      - name: Sign attestation with GitHub Artifact Attestations
+        if: inputs.attest && (env.BACKEND == 'actions' || env.BACKEND == 'self-hosted')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ env.OUT_DIR }}/results/**
+            ${{ env.OUT_DIR }}/stdout.txt
+            ${{ env.OUT_DIR }}/stderr.txt
+          predicate-type: https://github.com/javadzareei/reprojob/blob/main/docs/attestation.md#v1
+          predicate-path: ${{ env.OUT_DIR }}/attestation.predicate.json
 
       - name: Install Kaggle extra
         if: startsWith(env.BACKEND, 'kaggle-')
