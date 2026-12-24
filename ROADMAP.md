@@ -16,7 +16,6 @@ Pull requests under review or being revised:
 - [#54](https://github.com/javadzareei/reprojob/pull/54) ci: move GitHub Actions off deprecated Node.js 20
 - [#79](https://github.com/javadzareei/reprojob/pull/79) feat: add reprojob new to write a job file
 - [#86](https://github.com/javadzareei/reprojob/pull/86) Send SIGTERM with grace period before SIGKILL on timeout (#11)
-- [#87](https://github.com/javadzareei/reprojob/pull/87) Use a predicate type that GitHub can look up
 
 ### Known problems
 
