@@ -188,7 +188,7 @@ jobs:
             ${{ env.RUN_DIR }}/results/**
             ${{ env.RUN_DIR }}/stdout.txt
             ${{ env.RUN_DIR }}/stderr.txt
-          predicate-type: https://github.com/javadzareei/reprojob/blob/main/docs/attestation.md#v1
+          predicate-type: https://github.com/javadzareei/reprojob/blob/main/docs/attestation-v1.md
           predicate-path: ${{ env.RUN_DIR }}/attestation.predicate.json
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
