@@ -29,9 +29,10 @@ Because public artifact attestations expose their predicate payload, `reprojob a
 
 - `environment` host fields (`interpreter`, `platform`, `machine`, `cpus`, `cpu_model`, `mem_total_mb`, `codespace`) are replaced with `host_details_sha256`.
 - `environment.job_python_env` is replaced with `job_python_env_sha256`.
-- `command` entries matching `environment.interpreter` are replaced with `"{python}"`.
+- `command` is the command of the job file, so `"{python}"` stays in place of the interpreter's path. A manifest without a job file's command gets `command_sha256` instead.
 - `result_symlinks[].target` entries are replaced with `target_sha256`.
-- `job_spec.env` comes from the committed job specification file and is published as-is (never store secrets in job `env`).
+- `expected_sha256.<file>.got` is only `"symlink"` when the job left a link in place of an expected file.
+- `job_spec` comes from the committed job specification file and is published as-is, with its `command` and `env` (never store secrets in job `env`).
 
 Pass `--include-host-env` when you intentionally want the full unredacted host details, `command`, `result_symlinks` targets, and `job_python_env` values in the predicate.
 

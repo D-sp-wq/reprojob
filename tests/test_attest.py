@@ -6,7 +6,9 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +17,7 @@ from unittest import mock
 from reprojob import attest as attest_mod
 from reprojob import cli
 from reprojob import run as run_mod
+from tests._helpers import make_repo, toy_job
 from tests.test_verify import _build_run_dir
 
 REPO = Path(__file__).resolve().parent.parent
@@ -145,6 +148,7 @@ class AttestTests(unittest.TestCase):
         m["environment"]["platform"] = "Linux-6.8-alice"
         m["environment"]["codespace"] = "alice-space"
         m["command"] = ["/home/alice/venv/bin/python", "job.py", "--flag"]
+        m["job_spec"] = {"command": ["{python}", "job.py", "--flag"]}
         m["result_symlinks"] = [
             {"path": "toy/sub/out.lnk", "target": "/home/alice/secret/data.txt", "status": "new"}
         ]
@@ -172,6 +176,63 @@ class AttestTests(unittest.TestCase):
         self.assertEqual(full_pred["command"][0], "/home/alice/venv/bin/python")
         self.assertEqual(full_pred["environment"]["interpreter"], "/home/alice/venv/bin/python")
         self.assertEqual(full_pred["result_symlinks"][0]["target"], "/home/alice/secret/data.txt")
+
+    def test_real_runs_leave_no_host_path_in_the_attestation(self) -> None:
+        """Wherever ``{python}`` stands in the command, the interpreter's path is not published."""
+        named = Path(sys.executable).name
+        commands = {
+            "first": ["{python}", "job.py"],
+            "later": [named, "job.py", "0", "{python}"],
+            "shell": ["sh", "-c", '"$0" job.py', "{python}"],
+        }
+        root = make_repo(self.tmp, {name: toy_job(command=c) for name, c in commands.items()})
+        path = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])
+        host_paths = {str(self.tmp), str(self.tmp.resolve()), str(Path(sys.executable).parent)}
+        for name, command in commands.items():
+            out = self.tmp / f"out-{name}"
+            with (
+                self.subTest(name),
+                mock.patch.dict(os.environ, {"PATH": path}),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(run_mod.run(name, root, out), 0)
+                self.assertEqual(attest_mod.main([str(out)]), 0)
+                for filename in (attest_mod.STATEMENT_FILE, attest_mod.PREDICATE_FILE):
+                    text = (out / filename).read_text(encoding="utf-8")
+                    self.assertEqual([p for p in host_paths if p in text], [])
+                predicate = json.loads((out / attest_mod.PREDICATE_FILE).read_text(encoding="utf-8"))
+                self.assertEqual(predicate["command"], command)
+
+                self.assertEqual(attest_mod.main([str(out), "--include-host-env"]), 0)
+                full = json.loads((out / attest_mod.PREDICATE_FILE).read_text(encoding="utf-8"))
+                self.assertIn(sys.executable, full["command"])
+
+    def test_a_link_in_place_of_an_expected_file_hides_its_target(self) -> None:
+        """``expected_sha256`` names the target of such a link; the attestation must not."""
+        code = "import os; open('real.csv', 'w').close(); os.symlink(os.path.abspath('real.csv'), 'r.csv')"
+        spec = toy_job(command=["{python}", "-c", code], expect_sha256={"toy/sub/r.csv": "0" * 64})
+        root = make_repo(self.tmp, {"link": spec})
+        out = self.tmp / "out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_mod.run("link", root, out)
+            self.assertIn(str(out), (out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(attest_mod.main([str(out)]), 0)
+        for filename in (attest_mod.STATEMENT_FILE, attest_mod.PREDICATE_FILE):
+            text = (out / filename).read_text(encoding="utf-8")
+            self.assertNotIn(self.tmp.name, text)
+        self.assertEqual(json.loads(text)["expected_sha256"]["toy/sub/r.csv"]["got"], "symlink")
+
+    def test_a_command_without_a_job_spec_is_hashed(self) -> None:
+        """A manifest that lacks the job file's command shows only a hash of what was run."""
+        run_dir = _build_run_dir(
+            self.tmp, "no-spec", manifest_overrides={"command": ["/home/alice/bin/python", "job.py"]}
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(attest_mod.main([str(run_dir)]), 0)
+        text = (run_dir / attest_mod.PREDICATE_FILE).read_text(encoding="utf-8")
+        self.assertNotIn("/home/alice", text)
+        self.assertNotIn("command", json.loads(text))
+        self.assertRegex(json.loads(text)["command_sha256"], r"^[0-9a-f]{64}$")
 
     def test_attest_refuses_symlinked_output_path(self) -> None:
         """Attest refuses to overwrite a symlinked attestation output file."""
