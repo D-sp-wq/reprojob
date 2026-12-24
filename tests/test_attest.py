@@ -207,6 +207,21 @@ class AttestTests(unittest.TestCase):
                 full = json.loads((out / attest_mod.PREDICATE_FILE).read_text(encoding="utf-8"))
                 self.assertIn(sys.executable, full["command"])
 
+    def test_a_link_in_place_of_an_expected_file_hides_its_target(self) -> None:
+        """``expected_sha256`` names the target of such a link; the attestation must not."""
+        code = "import os; open('real.csv', 'w').close(); os.symlink(os.path.abspath('real.csv'), 'r.csv')"
+        spec = toy_job(command=["{python}", "-c", code], expect_sha256={"toy/sub/r.csv": "0" * 64})
+        root = make_repo(self.tmp, {"link": spec})
+        out = self.tmp / "out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_mod.run("link", root, out)
+            self.assertIn(str(out), (out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(attest_mod.main([str(out)]), 0)
+        for filename in (attest_mod.STATEMENT_FILE, attest_mod.PREDICATE_FILE):
+            text = (out / filename).read_text(encoding="utf-8")
+            self.assertNotIn(self.tmp.name, text)
+        self.assertEqual(json.loads(text)["expected_sha256"]["toy/sub/r.csv"]["got"], "symlink")
+
     def test_a_command_without_a_job_spec_is_hashed(self) -> None:
         """A manifest that lacks the job file's command shows only a hash of what was run."""
         run_dir = _build_run_dir(

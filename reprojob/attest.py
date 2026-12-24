@@ -21,7 +21,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from reprojob.run import MISMATCH_EXIT
+from reprojob.run import MISMATCH_EXIT, SYMLINK_PREFIX
 from reprojob.verify import (
     POST_RUN_ERROR_EXIT,
     VerifyError,
@@ -94,6 +94,14 @@ def _sanitize_manifest(manifest: dict[str, Any], *, include_host_env: bool) -> d
                 else:
                     redacted_symlinks.append(entry)
             predicate["result_symlinks"] = redacted_symlinks
+        if isinstance(predicate.get("expected_sha256"), dict):
+            # When the job left a link in place of an expected file, "got" holds the link's target.
+            predicate["expected_sha256"] = {
+                rel: {**check, "got": "symlink"}
+                if isinstance(check, dict) and str(check.get("got")).startswith(SYMLINK_PREFIX)
+                else check
+                for rel, check in predicate["expected_sha256"].items()
+            }
         if isinstance(predicate.get("post_run_error"), str):
             error_text = predicate.pop("post_run_error")
             predicate["post_run_error_sha256"] = _canonical_sha256(error_text)
