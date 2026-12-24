@@ -83,8 +83,7 @@ exit code: 0 -> 0; time 41.2 s -> 39.8 s
    - `subject`: one entry per result, `{"name": "<relative path>", "digest": {"sha256": "<hex>"}}`, plus
      `stdout.txt` and `stderr.txt`.
    - `predicateType`: a reprojob-owned URI that names the manifest format and its version, for example
-     `https://github.com/javadzareei/reprojob/blob/main/docs/attestation.md#v1`. Document it in a new page
-     `docs/attestation.md`.
+     `https://github.com/javadzareei/reprojob/blob/main/docs/attestation-v1.md`. Document it in that new page.
    - `predicate`: the manifest itself, minus anything that should not be published (see Risks), plus
      `manifest_sha256` (the SHA-256 of `manifest.json` as written).
 3. Write a separate predicate file too (`attestation.predicate.json`) because GitHub's attestation action takes
