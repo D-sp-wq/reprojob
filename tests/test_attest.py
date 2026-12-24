@@ -45,7 +45,7 @@ class AttestTests(unittest.TestCase):
         self.assertEqual(statement.get("_type"), "https://in-toto.io/Statement/v1")
         self.assertEqual(
             statement.get("predicateType"),
-            "https://github.com/javadzareei/reprojob/blob/main/docs/attestation.md#v1",
+            "https://github.com/javadzareei/reprojob/blob/main/docs/attestation-v1.md",
         )
         subjects = statement.get("subject")
         self.assertIsInstance(subjects, list)
@@ -270,9 +270,17 @@ class AttestTests(unittest.TestCase):
         self.assertRegex(wf, r"      attest:\n(?:        .*\n)*        default: false\n")
         self.assertIn(f"predicate-type: {attest_mod.PREDICATE_TYPE}\n", _workflow_jobs(wf)["sign"])
         # `examples/jobs/unit-tests.json` omits docs/ when staging the isolated work tree.
-        doc_path = REPO / "docs" / "attestation.md"
-        if doc_path.is_file():
-            self.assertTrue(re.search(r"#v1", doc_path.read_text(encoding="utf-8")))
+        guide = REPO / "docs" / "attestation.md"
+        if guide.is_file():
+            page = REPO / "docs" / attest_mod.PREDICATE_TYPE.rpartition("/docs/")[2]
+            self.assertIn(f"\n{attest_mod.PREDICATE_TYPE}\n", page.read_text(encoding="utf-8"))
+            self.assertIn(
+                f"--predicate-type {attest_mod.PREDICATE_TYPE}\n", guide.read_text(encoding="utf-8")
+            )
+
+    def test_github_can_look_the_predicate_type_up(self) -> None:
+        """GitHub's API answers 422 for a predicate type with ``#`` or ``_``."""
+        self.assertRegex(attest_mod.PREDICATE_TYPE, r"\Ahttps://[A-Za-z0-9./-]+\Z")
 
     def test_compute_workflow_keeps_signing_rights_away_from_the_users_code(self) -> None:
         """The job that runs the user's code can only read; the job that can sign runs none of it."""

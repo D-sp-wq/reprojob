@@ -30,7 +30,7 @@ from reprojob.verify import (
 )
 
 INTOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
-PREDICATE_TYPE = "https://github.com/javadzareei/reprojob/blob/main/docs/attestation.md#v1"
+PREDICATE_TYPE = "https://github.com/javadzareei/reprojob/blob/main/docs/attestation-v1.md"
 STATEMENT_FILE = "attestation.intoto.json"
 PREDICATE_FILE = "attestation.predicate.json"
 HOST_DETAIL_KEYS = (
