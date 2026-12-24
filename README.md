@@ -111,7 +111,7 @@ reprojob attest out/reprojob-smoke
 reprojob diff out/run-a out/run-b
 ```
 
-In CI, [compute.yml](examples/workflows/compute.yml) passes `attestation.predicate.json` and the result files to `actions/attest` so anyone can later check a downloaded file with `gh attestation verify`. See [Signed provenance and attestations](docs/attestation.md) for the predicate format, redaction flags, and verification steps.
+In CI, [compute.yml](examples/workflows/compute.yml) runs your code in one job and signs in a second one, which passes `attestation.predicate.json` and the result files to `actions/attest`, so anyone can later check a downloaded file with `gh attestation verify`. See [Signed provenance and attestations](docs/attestation.md) for the predicate format, redaction flags, and verification steps.
 
 ## CLI Reference
 
