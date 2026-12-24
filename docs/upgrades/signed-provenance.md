@@ -1,8 +1,7 @@
 # Upgrade plan: signed provenance, `reprojob verify` and `reprojob diff`
 
-Status: planned, help wanted. `verify` and `diff` are already on the 0.3.0 milestone in
-[docs/ROADMAP.md](../ROADMAP.md). Signed attestations are new. Related: issue #19 (receipts that link input
-hashes across tools).
+Status: done in 0.3.0. [docs/attestation.md](../attestation.md) describes what was built; this page is the plan it
+came from. Related and still open: issue #19 (receipts that link input hashes across tools).
 
 ## Why
 
