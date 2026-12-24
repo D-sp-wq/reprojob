@@ -804,7 +804,7 @@ class RegressionFixesTest(unittest.TestCase):
         # (f) BUNDLE_INFO.json containing [] does not raise AttributeError
         bundle_root = self.tmp / "binfo"
         shutil.copytree(root, bundle_root)
-        shutil.rmtree(bundle_root / ".git")  # an extracted bundle has no Git checkout
+        run_mod._rmtree_force(bundle_root / ".git")  # an extracted bundle has no Git checkout
         (bundle_root / "BUNDLE_INFO.json").write_text("[]", encoding="utf-8")
         self.assertIsNone(run_mod.git_commit(bundle_root))
         out_bi = self.tmp / "bi"
